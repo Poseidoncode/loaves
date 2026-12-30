@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: Unlicense OR MIT
+#
+# CI for Loaves, the fork of Gio. Gio runs its own CI on sourcehut
+# (.builds/); this workflow runs on GitHub for Loaves.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Use the Go that setup-go installs; never download another one.
+  GOTOOLCHAIN: local
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The newest Go, and the oldest one that go.mod allows.
+        go: [stable, minimum]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        if: matrix.go == 'stable'
+        with:
+          go-version: stable
+      - uses: actions/setup-go@v5
+        if: matrix.go == 'minimum'
+        with:
+          go-version-file: go.mod
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev \
+            libxcursor-dev libxi-dev libvulkan-dev libgl1-mesa-dri libegl-mesa0 mesa-vulkan-drivers
+      - name: Check formatting
+        if: matrix.go == 'stable'
+        run: test -z "$(gofmt -s -l . | tee /dev/stderr)"
+      - name: Vet
+        # Upstream code uses unkeyed struct literals (internal/f32, io/key),
+        # so the composites check is off to keep the fork close to upstream.
+        run: go vet -composites=false ./...
+      - name: Test
+        # Mesa's software renderer runs the GPU tests without a display.
+        env:
+          EGL_PLATFORM: surfaceless
+        run: go test ./...
+      - name: Test with the race detector
+        if: matrix.go == 'stable'
+        env:
+          EGL_PLATFORM: surfaceless
+        run: go test -race ./...
+      - name: Build without cgo
+        if: matrix.go == 'stable'
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./...
+
+  windows:
+    # The first run of the fork's tests on Windows itself, not only a
+    # cross-compile.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Vet
+        run: go vet -composites=false ./...
+      - name: Test
+        run: go test ./...
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Test
+        run: go test ./...
+      - name: Build for iOS
+        env:
+          GOOS: ios
+          GOARCH: arm64
+          CGO_ENABLED: "1"
+        run: |
+          export CC="$(xcrun --sdk iphoneos --find clang) -isysroot $(xcrun --sdk iphoneos --show-sdk-path) -arch arm64 -miphoneos-version-min=15.0"
+          go build ./...
+
+  cross:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { goos: windows, goarch: amd64 }
+          - { goos: windows, goarch: arm64 }
+          - { goos: js, goarch: wasm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Build
+        env:
+          GOOS: ${{ matrix.target.goos }}
+          GOARCH: ${{ matrix.target.goarch }}
+        run: go build ./...
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Build
+        env:
+          GOOS: android
+          CGO_ENABLED: "1"
+        run: |
+          tc="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$tc/aarch64-linux-android29-clang" GOARCH=arm64 go build ./...
+          CC="$tc/armv7a-linux-androideabi29-clang" GOARCH=arm go build ./...
+
+  fish:
+    # Fish's whole test suite, golden screenshots included, on this
+    # checkout of Loaves. A release needs this job green.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: loaves
+      - uses: actions/checkout@v4
+        with:
+          repository: Poseidoncode/fish
+          path: fish
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            loaves/go.sum
+            fish/go.sum
+      - name: Install system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev \
+            libxcursor-dev libxi-dev libvulkan-dev libgl1-mesa-dri libegl-mesa0
+      - name: Point Fish at this checkout
+        working-directory: fish
+        run: |
+          go mod edit -replace github.com/Poseidoncode/loaves=../loaves
+          go mod tidy
+      - name: Vet Fish
+        working-directory: fish
+        run: go vet ./...
+      - name: Test Fish
+        working-directory: fish
+        env:
+          EGL_PLATFORM: surfaceless
+        run: go test ./...

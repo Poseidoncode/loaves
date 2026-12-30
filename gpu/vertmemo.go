@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Unlicense OR MIT
+
+package gpu
+
+import (
+	"github.com/Poseidoncode/loaves/internal/env"
+	"github.com/Poseidoncode/loaves/internal/f32"
+)
+
+// memoVerts keeps the vertices built from a path's commands between
+// frames, keyed by the commands' content, so that a path recorded anew
+// in every frame, such as the outline of a text field, isn't stroked or
+// split again. Set LOAVES_NOVERTMEMO=1 to build every path every frame.
+var memoVerts = env.Get("NOVERTMEMO") == ""
+
+const (
+	// vertMemoIdle is the number of frames an entry is kept unused.
+	vertMemoIdle = 120
+	// vertMemoMax bounds the number of entries.
+	vertMemoMax = 8192
+	// vertMemoBytes bounds the vertices kept. Text that changes every
+	// frame, such as a clock, would otherwise keep a path of every
+	// value it showed for vertMemoIdle frames.
+	vertMemoBytes = 2 << 20
+)
+
+type vertMemo struct {
+	frame   int
+	entries map[vertKey]*vertEntry
+	// size is the number of vertex bytes kept.
+	size int
+}
+
+type vertKey struct {
+	commands    uint64
+	n           int
+	tr          f32.Affine2D
+	outline     bool
+	strokeWidth float32
+}
+
+type vertEntry struct {
+	verts  []byte
+	bounds f32.Rectangle
+	hash   uint64
+	frame  int
+}
+
+// buildVertsMemo is buildVerts that reuses the vertices of the same
+// commands built in an earlier frame. It also returns the hash of the
+// vertices, and whether they are kept past this frame.
+func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool, strWidth float32) ([]byte, f32.Rectangle, uint64, bool) {
+	if !memoVerts {
+		verts, bounds := d.buildVerts(pathData, tr, outline, strWidth)
+		return verts, bounds, hashBytes(verts), false
+	}
+	m := &d.vertMemo
+	k := vertKey{commands: hashBytes(pathData), n: len(pathData), tr: tr, outline: outline, strokeWidth: strWidth}
+	if e, ok := m.entries[k]; ok {
+		e.frame = m.frame
+		return e.verts, e.bounds, e.hash, true
+	}
+	verts, bounds := d.buildVerts(pathData, tr, outline, strWidth)
+	if m.entries == nil {
+		m.entries = make(map[vertKey]*vertEntry)
+	}
+	if len(m.entries) >= vertMemoMax || m.size+len(verts) > vertMemoBytes {
+		// Make room: first what wasn't used for a while, then what
+		// wasn't used in this frame or the one before.
+		for _, idle := range []int{vertMemoIdle, 1} {
+			for k, e := range m.entries {
+				if m.frame-e.frame > idle {
+					m.size -= len(e.verts)
+					delete(m.entries, k)
+				}
+			}
+			if len(m.entries) < vertMemoMax && m.size+len(verts) <= vertMemoBytes {
+				break
+			}
+		}
+		if len(m.entries) >= vertMemoMax || m.size+len(verts) > vertMemoBytes {
+			// What this frame uses fills the memo: build the path
+			// anew next time.
+			return verts, bounds, hashBytes(verts), false
+		}
+	} else if m.frame%60 == 0 {
+		for k, e := range m.entries {
+			if m.frame-e.frame > vertMemoIdle {
+				m.size -= len(e.verts)
+				delete(m.entries, k)
+			}
+		}
+	}
+	e := &vertEntry{
+		// The vertices of a frame live in a buffer reused by the next.
+		verts:  append([]byte(nil), verts...),
+		bounds: bounds,
+		hash:   hashBytes(verts),
+		frame:  m.frame,
+	}
+	m.entries[k] = e
+	m.size += len(e.verts)
+	return e.verts, e.bounds, e.hash, true
+}
