@@ -92,7 +92,9 @@ func (qs *StrokeQuads) lineTo(pt f32.Point) {
 
 func (qs *StrokeQuads) arc(f1, f2 f32.Point, angle float32) {
 	pen := qs.pen()
-	m, segments := ArcTransform(pen, f1.Add(pen), f2.Add(pen), angle)
+	f1, f2 = f1.Add(pen), f2.Add(pen)
+	r := max(dist(f1, pen), dist(f2, pen))
+	m, segments := arcTransform(pen, f1, f2, angle, arcSegments(r, angle))
 	for range segments {
 		p0 := qs.pen()
 		p1 := m.Transform(p0)
@@ -537,16 +539,38 @@ func strokePathRoundCap(qs *StrokeQuads, hw float32, pivot, n0 f32.Point) {
 func ArcTransform(p, f1, f2 f32.Point, angle float32) (transform f32.Affine2D, segments int) {
 	const segmentsPerCircle = 16
 	const anglePerSegment = 2 * math.Pi / segmentsPerCircle
+	return arcTransform(p, f1, f2, angle, segmentsFor(angle, anglePerSegment))
+}
 
-	s := angle / anglePerSegment
+// arcSegments returns how many quadratic Béziers approximate an arc of
+// the radius r and angle: no more than ArcTransform's 16 per circle, and
+// with none longer than a pixel along the circle or a quarter circle.
+// The error of one spanning φ radians is about 0.002·r·φ⁴, within
+// strokeTolerance at those lengths. Longer spans would be within it
+// too for wider arcs, but change the coverage of their antialiased
+// edges, so only thin strokes, such as a chart's 2 pixel line, draw
+// fewer: its round caps take 4 segments instead of 8.
+func arcSegments(r float64, angle float32) int {
+	span := math.Pi / 2
+	if r > 0 {
+		span = min(span, 1/r)
+	}
+	return segmentsFor(angle, max(span, 2*math.Pi/16))
+}
+
+// segmentsFor returns how many spans of at most span radians make up
+// angle, at least one. It divides in float32 so that a half circle at
+// 16 per circle is 8 segments, not 9.
+func segmentsFor(angle float32, span float64) int {
+	s := angle / float32(span)
 	if s < 0 {
 		s = -s
 	}
-	segments = int(math.Ceil(float64(s)))
-	if segments <= 0 {
-		segments = 1
-	}
+	return max(1, int(math.Ceil(float64(s))))
+}
 
+// arcTransform is ArcTransform with the number of segments given.
+func arcTransform(p, f1, f2 f32.Point, angle float32, segments int) (transform f32.Affine2D, _ int) {
 	var rx, ry, alpha float64
 	if f1 == f2 {
 		// degenerate case of a circle.

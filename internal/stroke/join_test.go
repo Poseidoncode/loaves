@@ -172,3 +172,37 @@ func sameBits(a, b StrokeQuad) bool {
 	}
 	return a.Contour == b.Contour
 }
+
+// TestArcSegments checks that an arc of a thin stroke, drawn with fewer
+// segments than 16 per circle, stays within strokeTolerance of the
+// circle, and that wide arcs keep 16 per circle.
+func TestArcSegments(t *testing.T) {
+	for _, r := range []float64{0, 0.5, 1.5, 6.4, 20, 100, 1000} {
+		for _, deg := range []float64{1, 30, 90, 180, -180, 360} {
+			angle := float32(deg * math.Pi / 180)
+			n := arcSegments(r, angle)
+			max16 := segmentsFor(angle, 2*math.Pi/16)
+			if n > max16 || r >= 3 && n != max16 {
+				t.Errorf("r %v angle %v°: %d segments, want at most %d, and %[4]d for r >= 3", r, deg, n, max16)
+			}
+			var qs StrokeQuads
+			qs = append(qs, StrokeQuad{Quad: QuadSegment{To: f32.Pt(float32(r), 0)}})
+			qs.arc(f32.Pt(-float32(r), 0), f32.Pt(-float32(r), 0), angle)
+			if got := len(qs) - 1; got != n {
+				t.Errorf("r %v angle %v°: arc drew %d segments, want %d", r, deg, got, n)
+			}
+			var worst float64
+			for _, q := range qs[1:] {
+				for i := 0; i <= 64; i++ {
+					u := float32(i) / 64
+					p := q.Quad.From.Mul((1 - u) * (1 - u)).Add(q.Quad.Ctrl.Mul(2 * (1 - u) * u)).Add(q.Quad.To.Mul(u * u))
+					worst = max(worst, math.Abs(math.Hypot(float64(p.X), float64(p.Y))-r))
+				}
+			}
+			// At 16 per circle, as before, a large circle strays further.
+			if n < segmentsFor(angle, 2*math.Pi/16) && worst > strokeTolerance {
+				t.Errorf("r %v angle %v°: %d segments stray %.4f from the circle", r, deg, n, worst)
+			}
+		}
+	}
+}
