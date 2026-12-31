@@ -70,7 +70,13 @@ func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool,
 		m.entries = make(map[vertKey]*vertEntry)
 		m.seen = make(map[vertKey]int)
 	}
-	if f, ok := m.seen[k]; !ok || m.frame-f > vertMemoIdle {
+	f, ok := m.seen[k]
+	if ok && f == m.frame {
+		// Built again in the same frame, as a partial frame does: not
+		// a sign that the path lasts.
+		return verts, bounds, hashBytes(verts), false
+	}
+	if !ok || m.frame-f > vertMemoIdle {
 		if len(m.seen) >= vertMemoMax {
 			clear(m.seen)
 		}
