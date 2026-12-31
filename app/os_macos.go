@@ -46,6 +46,15 @@ __attribute__ ((visibility ("hidden"))) void gio_init(void);
 __attribute__ ((visibility ("hidden"))) CFTypeRef gio_createView(int presentWithTrans);
 __attribute__ ((visibility ("hidden"))) CFTypeRef gio_createWindow(CFTypeRef viewRef, CGFloat width, CGFloat height);
 __attribute__ ((visibility ("hidden"))) void gio_viewSetHandle(CFTypeRef viewRef, uintptr_t handle);
+__attribute__ ((visibility ("hidden"))) int gio_dragFiles(CFTypeRef viewRef, CFTypeRef pathsRef);
+
+static CFTypeRef newPathList(void) {
+	return (__bridge_retained CFTypeRef)[NSMutableArray array];
+}
+
+static void addPath(CFTypeRef list, CFTypeRef path) {
+	[(__bridge NSMutableArray *)list addObject:(__bridge NSString *)path];
+}
 
 static void writeClipboard(CFTypeRef str) {
 	@autoreleasepool {
@@ -468,6 +477,24 @@ func (w *window) WriteClipboard(mime string, s []byte) {
 	cstr := stringToNSString(string(s))
 	defer C.CFRelease(cstr)
 	C.writeClipboard(cstr)
+}
+
+// DragFiles starts a drag of files out of the window, from the mouse
+// button that is down.
+func (w *window) DragFiles(paths []string) error {
+	list := C.newPathList()
+	defer C.CFRelease(list)
+	for _, p := range paths {
+		s := stringToNSString(p)
+		C.addPath(list, s)
+		C.CFRelease(s)
+	}
+	if C.gio_dragFiles(w.view, list) != 0 {
+		return errNoButton
+	}
+	// The system takes the pointer: no release arrives.
+	w.pointerBtns = 0
+	return nil
 }
 
 func (w *window) WriteClipboardItems(items []clipboard.Item) {

@@ -100,7 +100,8 @@ type x11Window struct {
 	closing   *ClosingEvent
 	delivered *ClosingEvent
 
-	dnd xdndState
+	dnd    xdndState
+	dndOut xdndDrag
 
 	events      chan xgb.Event
 	wakeups     chan struct{}
@@ -567,9 +568,17 @@ func (w *x11Window) handleEvent(xev xgb.Event) bool {
 	case xproto.ButtonPressEvent:
 		w.button(e.Detail, e.State, e.EventX, e.EventY, e.Time, true)
 	case xproto.ButtonReleaseEvent:
+		if w.dndOut.holding {
+			w.dragRelease(e.RootX, e.RootY, e.Time)
+			break
+		}
 		w.button(e.Detail, e.State, e.EventX, e.EventY, e.Time, false)
 	case xproto.MotionNotifyEvent:
 		w.mods = e.State
+		if w.dndOut.holding {
+			w.dragMotion(e.RootX, e.RootY, e.Time)
+			break
+		}
 		w.ProcessEvent(pointer.Event{
 			Kind:      pointer.Move,
 			Source:    pointer.Mouse,
@@ -647,9 +656,11 @@ func (w *x11Window) handleEvent(xev xgb.Event) bool {
 	case xproto.PropertyNotifyEvent:
 		w.propertyChanged(e)
 	case xproto.SelectionRequestEvent:
-		w.selectionRequest(e)
+		if !w.dragSelection(e) {
+			w.selectionRequest(e)
+		}
 	case xproto.ClientMessageEvent:
-		if w.xdndMessage(e) {
+		if w.dragMessage(e) || w.xdndMessage(e) {
 			break
 		}
 		if e.Format == 32 && xproto.Atom(e.Data.Data32[0]) == w.atoms.evDelWindow {
@@ -969,6 +980,11 @@ func (w *x11Window) keysym(code xproto.Keycode, state uint16) uint32 {
 func (w *x11Window) key(code xproto.Keycode, state uint16, ks key.State, t xproto.Timestamp) {
 	w.mods = state
 	sym := w.keysym(code, state)
+	if w.dndOut.holding && sym == 0xff1b && ks == key.Press {
+		// Escape abandons a drag of files out of the window.
+		w.dragCancel()
+		return
+	}
 	handled := false
 	if w.fcitx != nil {
 		// Fcitx takes X keycodes, and wants releases too.

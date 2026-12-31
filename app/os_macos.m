@@ -14,7 +14,7 @@ __attribute__ ((visibility ("hidden"))) CALayer *gio_layerFactory(BOOL presentWi
 @interface GioWindowDelegate : NSObject<NSWindowDelegate>
 @end
 
-@interface GioView : NSView <CALayerDelegate,NSTextInputClient>
+@interface GioView : NSView <CALayerDelegate,NSTextInputClient,NSDraggingSource>
 @property uintptr_t handle;
 @property BOOL presentWithTrans;
 // penEraser is set while the eraser end of a pen is near the tablet.
@@ -22,6 +22,9 @@ __attribute__ ((visibility ("hidden"))) CALayer *gio_layerFactory(BOOL presentWi
 // fileDragActive is set from FileDragEnter until the drag leaves or drops,
 // so a drag of something else, text for example, sends no FileDragLeave.
 @property BOOL fileDragActive;
+// lastMouse is the latest press or drag of the primary mouse button, nil
+// once it is released: the system starts a drag of files from it.
+@property (strong) NSEvent *lastMouse;
 @end
 
 @implementation GioWindowDelegate
@@ -117,9 +120,11 @@ static void handleMouse(GioView *view, NSEvent *event, int typ, CGFloat dx, CGFl
 	gio_onAttached(self.handle, self.window != nil ? 1 : 0);
 }
 - (void)mouseDown:(NSEvent *)event {
+	self.lastMouse = event;
 	handleMouse(self, event, MOUSE_DOWN, 0, 0);
 }
 - (void)mouseUp:(NSEvent *)event {
+	self.lastMouse = nil;
 	handleMouse(self, event, MOUSE_UP, 0, 0);
 }
 - (void)rightMouseDown:(NSEvent *)event {
@@ -138,6 +143,7 @@ static void handleMouse(GioView *view, NSEvent *event, int typ, CGFloat dx, CGFl
 	handleMouse(self, event, MOUSE_MOVE, 0, 0);
 }
 - (void)mouseDragged:(NSEvent *)event {
+	self.lastMouse = event;
 	handleMouse(self, event, MOUSE_MOVE, 0, 0);
 }
 - (void)rightMouseDragged:(NSEvent *)event {
@@ -235,6 +241,11 @@ static void handleMouse(GioView *view, NSEvent *event, int typ, CGFloat dx, CGFl
 }
 - (void)dealloc {
 	gio_onDestroy(self.handle);
+}
+// Files dragged out of the window: this view is the source of the drag.
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session
+	sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+	return NSDragOperationCopy;
 }
 // File drags from the operating system. Kinds match app.FileDropKind.
 - (NSDragOperation)dispatchFileDrag:(id<NSDraggingInfo>)sender kind:(int)kind {
@@ -543,5 +554,36 @@ void gio_init() {
 												 selector:@selector(launchFinished:)
 													 name:NSApplicationDidFinishLaunchingNotification
 												   object:nil];
+	}
+}
+
+// gio_dragFiles starts dragging the files at paths, an NSArray of NSString,
+// from the latest press or drag of the mouse. It returns 0 when started,
+// 1 when no mouse button is down.
+int gio_dragFiles(CFTypeRef viewRef, CFTypeRef pathsRef) {
+	@autoreleasepool {
+		GioView *view = (__bridge GioView *)viewRef;
+		NSArray<NSString *> *paths = (__bridge NSArray<NSString *> *)pathsRef;
+		NSEvent *ev = view.lastMouse;
+		if (ev == nil) {
+			return 1;
+		}
+		NSPoint at = [view convertPoint:ev.locationInWindow fromView:nil];
+		NSMutableArray<NSDraggingItem *> *items = [NSMutableArray arrayWithCapacity:paths.count];
+		CGFloat off = 0;
+		for (NSString *path in paths) {
+			NSURL *url = [NSURL fileURLWithPath:path];
+			NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
+			NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:path];
+			[item setDraggingFrame:NSMakeRect(at.x - 16 + off, at.y - 16 - off, 32, 32) contents:icon];
+			[items addObject:item];
+			if (off < 12) {
+				off += 4;
+			}
+		}
+		[view beginDraggingSessionWithItems:items event:ev source:view];
+		// The drag takes the mouse: no mouseUp reaches the view.
+		view.lastMouse = nil;
+		return 0;
 	}
 }
