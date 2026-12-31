@@ -27,6 +27,11 @@ const (
 type vertMemo struct {
 	frame   int
 	entries map[vertKey]*vertEntry
+	// seen holds the frame in which paths not kept yet were last
+	// built. A path is kept the second time it is built, so that paths
+	// that change in every frame, such as a live chart's line, are not
+	// copied into the memo only to be dropped unused.
+	seen map[vertKey]int
 	// size is the number of vertex bytes kept.
 	size int
 }
@@ -63,7 +68,16 @@ func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool,
 	verts, bounds := d.buildVerts(pathData, tr, outline, strWidth)
 	if m.entries == nil {
 		m.entries = make(map[vertKey]*vertEntry)
+		m.seen = make(map[vertKey]int)
 	}
+	if f, ok := m.seen[k]; !ok || m.frame-f > vertMemoIdle {
+		if len(m.seen) >= vertMemoMax {
+			clear(m.seen)
+		}
+		m.seen[k] = m.frame
+		return verts, bounds, hashBytes(verts), false
+	}
+	delete(m.seen, k)
 	if len(m.entries) >= vertMemoMax || m.size+len(verts) > vertMemoBytes {
 		// Make room: first what wasn't used for a while, then what
 		// wasn't used in this frame or the one before.
@@ -83,13 +97,6 @@ func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool,
 			// anew next time.
 			return verts, bounds, hashBytes(verts), false
 		}
-	} else if m.frame%60 == 0 {
-		for k, e := range m.entries {
-			if m.frame-e.frame > vertMemoIdle {
-				m.size -= len(e.verts)
-				delete(m.entries, k)
-			}
-		}
 	}
 	e := &vertEntry{
 		// The vertices of a frame live in a buffer reused by the next.
@@ -101,4 +108,24 @@ func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool,
 	m.entries[k] = e
 	m.size += len(e.verts)
 	return e.verts, e.bounds, e.hash, true
+}
+
+// nextFrame starts a frame, and every 60 frames drops what wasn't used
+// for vertMemoIdle frames.
+func (m *vertMemo) nextFrame() {
+	m.frame++
+	if m.frame%60 != 0 {
+		return
+	}
+	for k, e := range m.entries {
+		if m.frame-e.frame > vertMemoIdle {
+			m.size -= len(e.verts)
+			delete(m.entries, k)
+		}
+	}
+	for k, f := range m.seen {
+		if m.frame-f > vertMemoIdle {
+			delete(m.seen, k)
+		}
+	}
 }

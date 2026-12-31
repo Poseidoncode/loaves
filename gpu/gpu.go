@@ -1057,7 +1057,7 @@ func (d *drawOps) reset(viewport image.Point) {
 	d.pathOps = d.pathOps[:0]
 	d.pathOpCache = d.pathOpCache[:0]
 	d.vertCache = d.vertCache[:0]
-	d.vertMemo.frame++
+	d.vertMemo.nextFrame()
 	d.transStack = d.transStack[:0]
 	d.layers = d.layers[:0]
 	d.opacityStack = d.opacityStack[:0]
