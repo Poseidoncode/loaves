@@ -1022,6 +1022,23 @@ func gio_onFinishLaunching() {
 	close(launched)
 }
 
+//export gio_onFileDrop
+func gio_onFileDrop(h C.uintptr_t, kind C.int, x, y C.CGFloat, paths C.CFTypeRef) {
+	w := windowFor(h)
+	e := FileDropEvent{
+		Kind:     FileDropKind(kind),
+		Position: image.Pt(int(float32(x)*w.scale+.5), int(float32(y)*w.scale+.5)),
+	}
+	if paths != 0 {
+		n := int(C.CFArrayGetCount(C.CFArrayRef(paths)))
+		for i := 0; i < n; i++ {
+			s := C.CFArrayGetValueAtIndex(C.CFArrayRef(paths), C.CFIndex(i))
+			e.Paths = append(e.Paths, nsstringToString(C.CFTypeRef(s)))
+		}
+	}
+	w.ProcessEvent(e)
+}
+
 //export gio_onOpenURI
 func gio_onOpenURI(uri C.CFTypeRef) {
 	evt, err := newURLEvent(nsstringToString(uri))

@@ -214,6 +214,7 @@ func (w *window) init() error {
 	// Touch and pointer messages are optional: where the system lacks
 	// them, as Wine does, the window still works with mouse messages.
 	windows.RegisterTouchWindow(hwnd, 0)
+	windows.DragAcceptFiles(hwnd, true)
 	windows.EnableMouseInPointer(1)
 	w.hdc, err = windows.GetDC(hwnd)
 	if err != nil {
@@ -378,6 +379,16 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		w.scrollEvent(wParam, lParam, false, getModifiers())
 	case windows.WM_POINTERHWHEEL:
 		w.scrollEvent(wParam, lParam, true, getModifiers())
+	case windows.WM_DROPFILES:
+		paths, pos := windows.DroppedFiles(wParam)
+		if len(paths) > 0 {
+			w.ProcessEvent(FileDropEvent{
+				Kind:     FileDrop,
+				Position: image.Pt(int(pos.X), int(pos.Y)),
+				Paths:    paths,
+			})
+		}
+		return 0
 	case windows.WM_DESTROY:
 		w.ProcessEvent(Win32ViewEvent{})
 		w.ProcessEvent(DestroyEvent{})

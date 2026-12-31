@@ -372,6 +372,7 @@ const (
 	WM_CREATE                = 0x0001
 	WM_DPICHANGED            = 0x02E0
 	WM_DESTROY               = 0x0002
+	WM_DROPFILES             = 0x0233
 	WM_ERASEBKGND            = 0x0014
 	WM_GETMINMAXINFO         = 0x0024
 	WM_IME_COMPOSITION       = 0x010F
@@ -541,6 +542,12 @@ var (
 	_ImmReleaseContext       = imm32.NewProc("ImmReleaseContext")
 	_ImmSetCandidateWindow   = imm32.NewProc("ImmSetCandidateWindow")
 	_ImmSetCompositionWindow = imm32.NewProc("ImmSetCompositionWindow")
+
+	shell32          = syscall.NewLazySystemDLL("shell32.dll")
+	_DragAcceptFiles = shell32.NewProc("DragAcceptFiles")
+	_DragFinish      = shell32.NewProc("DragFinish")
+	_DragQueryFile   = shell32.NewProc("DragQueryFileW")
+	_DragQueryPoint  = shell32.NewProc("DragQueryPoint")
 
 	dwmapi                        = syscall.NewLazySystemDLL("dwmapi")
 	_DwmExtendFrameIntoClientArea = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
@@ -1092,4 +1099,36 @@ func (p *WindowPlacement) Set(Left, Top, Right, Bottom int) {
 	p.rcNormalPosition.Top = int32(Top)
 	p.rcNormalPosition.Right = int32(Right)
 	p.rcNormalPosition.Bottom = int32(Bottom)
+}
+
+// DragAcceptFiles lets the window receive WM_DROPFILES.
+func DragAcceptFiles(hwnd syscall.Handle, accept bool) {
+	var a uintptr
+	if accept {
+		a = 1
+	}
+	_DragAcceptFiles.Call(uintptr(hwnd), a)
+}
+
+// DroppedFiles returns the paths and the drop position, in client
+// coordinates, from the HDROP of a WM_DROPFILES message, and releases it.
+func DroppedFiles(hdrop uintptr) (paths []string, pos Point) {
+	defer _DragFinish.Call(hdrop)
+	_DragQueryPoint.Call(hdrop, uintptr(unsafe.Pointer(&pos)))
+	// 0xFFFFFFFF asks for the number of files.
+	n, _, _ := _DragQueryFile.Call(hdrop, 0xFFFFFFFF, 0, 0)
+	for i := uintptr(0); i < n; i++ {
+		// A first call with no buffer returns the length in characters.
+		l, _, _ := _DragQueryFile.Call(hdrop, i, 0, 0)
+		if l == 0 {
+			continue
+		}
+		buf := make([]uint16, l+1)
+		r, _, _ := _DragQueryFile.Call(hdrop, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if r == 0 {
+			continue
+		}
+		paths = append(paths, string(utf16.Decode(buf[:r])))
+	}
+	return paths, pos
 }

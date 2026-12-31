@@ -19,6 +19,9 @@ __attribute__ ((visibility ("hidden"))) CALayer *gio_layerFactory(BOOL presentWi
 @property BOOL presentWithTrans;
 // penEraser is set while the eraser end of a pen is near the tablet.
 @property BOOL penEraser;
+// fileDragActive is set from FileDragEnter until the drag leaves or drops,
+// so a drag of something else, text for example, sends no FileDragLeave.
+@property BOOL fileDragActive;
 @end
 
 @implementation GioWindowDelegate
@@ -233,6 +236,47 @@ static void handleMouse(GioView *view, NSEvent *event, int typ, CGFloat dx, CGFl
 - (void)dealloc {
 	gio_onDestroy(self.handle);
 }
+// File drags from the operating system. Kinds match app.FileDropKind.
+- (NSDragOperation)dispatchFileDrag:(id<NSDraggingInfo>)sender kind:(int)kind {
+	NSArray<NSURL *> *urls = [sender.draggingPasteboard
+		readObjectsForClasses:@[NSURL.class]
+		options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+	if (urls.count == 0) {
+		return NSDragOperationNone;
+	}
+	NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
+	// Origin is in the lower left corner. Convert to upper left.
+	CGFloat y = self.bounds.size.height - p.y;
+	NSMutableArray<NSString *> *paths = nil;
+	if (kind == 0 || kind == 3) {
+		paths = [NSMutableArray arrayWithCapacity:urls.count];
+		for (NSURL *url in urls) {
+			[paths addObject:url.path];
+		}
+	}
+	if (kind == 0) {
+		self.fileDragActive = YES;
+	} else if (kind == 3) {
+		self.fileDragActive = NO;
+	}
+	gio_onFileDrop(self.handle, kind, p.x, y, (__bridge CFTypeRef)paths);
+	return NSDragOperationCopy;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+	return [self dispatchFileDrag:sender kind:0];
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+	return [self dispatchFileDrag:sender kind:1];
+}
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+	if (self.fileDragActive) {
+		self.fileDragActive = NO;
+		gio_onFileDrop(self.handle, 2, 0, 0, NULL);
+	}
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+	return [self dispatchFileDrag:sender kind:3] != NSDragOperationNone;
+}
 - (BOOL) becomeFirstResponder {
 	gio_onFocus(self.handle, 1);
 	return [super becomeFirstResponder];
@@ -419,6 +463,7 @@ CFTypeRef gio_createView(int presentWithTrans) {
 		view.presentWithTrans = presentWithTrans ? YES : NO;
 		view.wantsLayer = YES;
 		view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
+		[view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
 
 		[[NSNotificationCenter defaultCenter] addObserver:view
 												 selector:@selector(applicationWillUnhide:)

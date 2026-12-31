@@ -122,6 +122,8 @@ type eventSummary struct {
 	framePending bool
 	closing      *ClosingEvent
 	destroy      *DestroyEvent
+	// drops are the file drags in the order they happened.
+	drops []FileDropEvent
 }
 
 type callbacks struct {
@@ -629,6 +631,10 @@ func (w *Window) nextEvent() (event.Event, bool) {
 		e := *s.cfg
 		s.cfg = nil
 		return e, true
+	case len(s.drops) > 0:
+		e := s.drops[0]
+		s.drops = s.drops[1:]
+		return e, true
 	case s.frame != nil:
 		e := *s.frame
 		s.frame = nil
@@ -698,6 +704,13 @@ func (w *Window) processEvent(e event.Event) bool {
 		w.coalesced.destroy = &e2
 	case *ClosingEvent:
 		w.coalesced.closing = e2
+	case FileDropEvent:
+		// Positions are in window pixels; the program draws below the
+		// decorations.
+		if e2.Kind != FileDragLeave {
+			e2.Position = e2.Position.Sub(w.lastFrame.off)
+		}
+		w.coalesced.drops = addFileDrop(w.coalesced.drops, e2)
 	case ViewEvent:
 		if !e2.Valid() && w.gpu != nil {
 			w.ctx.Lock()
