@@ -44,6 +44,21 @@ type vertKey struct {
 	strokeWidth float32
 }
 
+// hash returns the print of the vertices built for k. The same key
+// always builds the same vertices, and the commands are far shorter
+// than the vertices they make, so it is cheaper than hashing those.
+func (k vertKey) hash() uint64 {
+	h := mix(k.commands, uint64(k.n))
+	sx, hx, ox, hy, sy, oy := k.tr.Elems()
+	for _, v := range [...]float32{sx, hx, ox, hy, sy, oy, k.strokeWidth} {
+		h = mixF(h, v)
+	}
+	if k.outline {
+		h = mix(h, 1)
+	}
+	return h
+}
+
 type vertEntry struct {
 	verts  []byte
 	bounds f32.Rectangle
@@ -52,15 +67,16 @@ type vertEntry struct {
 }
 
 // buildVertsMemo is buildVerts that reuses the vertices of the same
-// commands built in an earlier frame. It also returns the hash of the
-// vertices, and whether they are kept past this frame.
+// commands built in an earlier frame. It also returns a print of the
+// vertices, made from what built them, and whether they are kept past
+// this frame.
 func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool, strWidth float32) ([]byte, f32.Rectangle, uint64, bool) {
+	k := vertKey{commands: hashBytes(pathData), n: len(pathData), tr: tr, outline: outline, strokeWidth: strWidth}
 	if !memoVerts {
 		verts, bounds := d.buildVerts(pathData, tr, outline, strWidth)
-		return verts, bounds, hashBytes(verts), false
+		return verts, bounds, k.hash(), false
 	}
 	m := &d.vertMemo
-	k := vertKey{commands: hashBytes(pathData), n: len(pathData), tr: tr, outline: outline, strokeWidth: strWidth}
 	if e, ok := m.entries[k]; ok {
 		e.frame = m.frame
 		return e.verts, e.bounds, e.hash, true
@@ -74,14 +90,14 @@ func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool,
 	if ok && f == m.frame {
 		// Built again in the same frame, as a partial frame does: not
 		// a sign that the path lasts.
-		return verts, bounds, hashBytes(verts), false
+		return verts, bounds, k.hash(), false
 	}
 	if !ok || m.frame-f > vertMemoIdle {
 		if len(m.seen) >= vertMemoMax {
 			clear(m.seen)
 		}
 		m.seen[k] = m.frame
-		return verts, bounds, hashBytes(verts), false
+		return verts, bounds, k.hash(), false
 	}
 	delete(m.seen, k)
 	if len(m.entries) >= vertMemoMax || m.size+len(verts) > vertMemoBytes {
@@ -101,14 +117,14 @@ func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool,
 		if len(m.entries) >= vertMemoMax || m.size+len(verts) > vertMemoBytes {
 			// What this frame uses fills the memo: build the path
 			// anew next time.
-			return verts, bounds, hashBytes(verts), false
+			return verts, bounds, k.hash(), false
 		}
 	}
 	e := &vertEntry{
 		// The vertices of a frame live in a buffer reused by the next.
 		verts:  append([]byte(nil), verts...),
 		bounds: bounds,
-		hash:   hashBytes(verts),
+		hash:   k.hash(),
 		frame:  m.frame,
 	}
 	m.entries[k] = e
