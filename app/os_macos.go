@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"runtime/cgo"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -422,6 +423,14 @@ type window struct {
 	w           *callbacks
 	anim        bool
 	displayLink *displayLink
+	// linked reports whether displayLink is started. A redraw asked for
+	// by Invalidate, such as for new data, doesn't start it: it keeps
+	// ticking for a while after being stopped, so a window given data a
+	// few times a second would keep it ticking at the display's rate.
+	linked bool
+	// external is set by Invalidate, which other goroutines call, until
+	// the next frame.
+	external atomic.Bool
 	// redraw is a single entry channel for making sure only one
 	// display link redraw request is in flight.
 	redraw      chan struct{}
@@ -676,12 +685,67 @@ func (w *window) ShowTextInput(show bool) {}
 
 func (w *window) SetInputHint(_ key.InputHint) {}
 
+// SetAnimating asks for frames while anim is set, paced by the display
+// link, except for a frame asked for by Invalidate, which is drawn
+// right away. draw starts the link if, once that frame is drawn, the
+// program still wants the next one, as for an animation.
 func (w *window) SetAnimating(anim bool) {
 	w.anim = anim
+	switch {
+	case !anim || !w.visible():
+		w.stopLink()
+	case !w.linked && w.external.Load():
+		w.redrawSoon()
+	default:
+		w.startLink()
+	}
+}
+
+// redrawSoon redraws the window once the main thread is done with what
+// it is doing, unless a redraw is pending.
+func (w *window) redrawSoon() {
+	select {
+	case w.redraw <- struct{}{}:
+	default:
+		return
+	}
+	runOnMainLater(func() {
+		if w.view != 0 {
+			C.setNeedsDisplay(w.view)
+		}
+	})
+}
+
+// visible reports whether the window is on screen and not minimized.
+func (w *window) visible() bool {
 	window := C.windowForView(w.view)
-	if w.anim && window != 0 && C.isMiniaturized(window) == 0 {
-		w.displayLink.Start()
-	} else {
+	return window != 0 && C.isMiniaturized(window) == 0
+}
+
+// animate starts the display link if frames are still wanted after the
+// one just drawn, and stops it for a minimized window. A frame wanted
+// because Invalidate was called while drawing, such as for data that
+// came meanwhile, is drawn once instead.
+func (w *window) animate() {
+	switch {
+	case !w.anim || !w.visible():
+		w.stopLink()
+	case w.linked:
+	case w.external.Load():
+		w.redrawSoon()
+	default:
+		w.startLink()
+	}
+}
+
+func (w *window) startLink() {
+	w.linked = true
+	w.displayLink.Start()
+}
+
+func (w *window) stopLink() {
+	if w.linked {
+		w.linked = false
 		w.displayLink.Stop()
 	}
 }
@@ -1049,13 +1113,11 @@ func (w *window) draw() {
 	case <-w.redraw:
 	default:
 	}
-	if w.anim {
-		w.SetAnimating(w.anim)
-	}
 	sz := w.config.Size
 	if sz.X == 0 || sz.Y == 0 {
 		return
 	}
+	w.external.Store(false)
 	cfg := configFor(w.scale)
 	w.ProcessEvent(frameEvent{
 		FrameEvent: FrameEvent{
@@ -1065,6 +1127,9 @@ func (w *window) draw() {
 		},
 		Sync: true,
 	})
+	// The frame is drawn: if another is wanted right away, it is an
+	// animation.
+	w.animate()
 }
 
 func (w *window) ProcessEvent(e event.Event) {
@@ -1082,6 +1147,7 @@ func (w *window) Event() event.Event {
 }
 
 func (w *window) Invalidate() {
+	w.external.Store(true)
 	w.loop.Invalidate()
 }
 

@@ -88,6 +88,12 @@ func runOnMain(f func()) {
 	C.gio_runOnMain(C.uintptr_t(cgo.NewHandle(f)))
 }
 
+// runOnMainLater runs the function on the main thread, after what it is
+// doing now.
+func runOnMainLater(f func()) {
+	C.gio_runOnMain(C.uintptr_t(cgo.NewHandle(f)))
+}
+
 //export gio_runFunc
 func gio_runFunc(h C.uintptr_t) {
 	handle := cgo.Handle(h)
