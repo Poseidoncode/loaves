@@ -128,6 +128,23 @@ func (f *FBO) shouldShrink(sz image.Point) bool {
 type pathData struct {
 	ncurves int
 	data    driver.Buffer
+	// offset is where the path's vertices start in data.
+	offset int
+	// shared is set when data holds the vertices of several paths.
+	shared *sharedBuffer
+}
+
+// sharedBuffer is a vertex buffer that holds the small paths built in
+// one frame, so that a frame makes one buffer instead of one for each
+// path. It is released with the last of its paths, so a path that stays
+// keeps the others' vertices too: paths of sharedPathMax bytes or more
+// get a buffer of their own.
+// sharedPathMax is the size of the largest path that shares a buffer.
+const sharedPathMax = 16 << 10
+
+type sharedBuffer struct {
+	buf  driver.Buffer
+	refs int
 }
 
 // vertex data suitable for passing to vertex programs.
@@ -357,7 +374,36 @@ func buildPath(ctx driver.Device, p []byte) pathData {
 	}
 }
 
+// buildPaths makes one vertex buffer for the paths whose vertices are
+// in verts, back to back, and returns a pathData for each, its
+// vertices being verts[ends[i-1]:ends[i]].
+func buildPaths(ctx driver.Device, verts []byte, ends []int, out []pathData) []pathData {
+	buf, err := ctx.NewImmutableBuffer(driver.BufferBindingVertices, verts)
+	if err != nil {
+		panic(err)
+	}
+	sb := &sharedBuffer{buf: buf, refs: len(ends)}
+	start := 0
+	for _, end := range ends {
+		out = append(out, pathData{
+			ncurves: (end - start) / vertStride,
+			data:    buf,
+			offset:  start,
+			shared:  sb,
+		})
+		start = end
+	}
+	return out
+}
+
 func (p pathData) release() {
+	if sb := p.shared; sb != nil {
+		sb.refs--
+		if sb.refs == 0 {
+			sb.buf.Release()
+		}
+		return
+	}
 	p.data.Release()
 }
 
@@ -405,7 +451,7 @@ func (s *stenciler) stencilPath(bounds image.Rectangle, offset f32.Point, uv ima
 			batch = max
 		}
 		off := vertStride * start * 4
-		s.ctx.BindVertexBuffer(data.data, off)
+		s.ctx.BindVertexBuffer(data.data, data.offset+off)
 		s.ctx.DrawElements(0, batch*6)
 		start += batch
 	}

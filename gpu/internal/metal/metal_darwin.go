@@ -456,6 +456,10 @@ type Backend struct {
 
 	indexBuf *Buffer
 
+	// pool keeps vertex buffers for reuse, so that the paths built in
+	// every frame don't allocate GPU memory in every frame.
+	pool bufferPool
+
 	// bufSizes is scratch space for filling out the spvBufferSizeConstants
 	// that spirv-cross generates for emulating buffer.length expressions in
 	// shaders.
@@ -491,6 +495,8 @@ type Buffer struct {
 	backend *Backend
 	size    int
 	buffer  C.CFTypeRef
+	// class is the size of buffer when it comes from the pool, or 0.
+	class int
 
 	// store is the buffer contents for buffers not allocated on the GPU.
 	store []byte
@@ -531,6 +537,8 @@ func (b *Backend) BeginFrame(target driver.RenderTarget, clear bool, viewport im
 		C.cmdBufferWaitUntilCompleted(b.lastCmdBuffer)
 		b.stagingOff = 0
 	}
+	// The GPU is done with the buffers released so far.
+	b.pool.frame()
 	if target == nil {
 		return nil
 	}
@@ -629,6 +637,7 @@ func (b *Backend) Release() {
 	if b.stagingBuf != 0 {
 		C.CFRelease(b.stagingBuf)
 	}
+	b.pool.release()
 	C.CFRelease(b.queue)
 	C.CFRelease(b.dev)
 	*b = Backend{}
@@ -772,6 +781,14 @@ func (b *Backend) NewBuffer(typ driver.BufferBinding, size int) (driver.Buffer, 
 	// and Metal doesn't require a buffer for indexed draws.
 	if size <= 4096 && typ&(driver.BufferBindingShaderStorageWrite|driver.BufferBindingIndices) == 0 {
 		return &Buffer{size: size, store: make([]byte, size)}, nil
+	}
+	if typ == driver.BufferBindingVertices {
+		class := poolClass(size)
+		buf := b.pool.get(class)
+		if buf == 0 {
+			buf = C.newBuffer(b.dev, C.NSUInteger(class), C.MTLResourceStorageModePrivate)
+		}
+		return &Buffer{backend: b, size: size, buffer: buf, class: class}, nil
 	}
 	buf := C.newBuffer(b.dev, C.NSUInteger(size), C.MTLResourceStorageModePrivate)
 	return &Buffer{backend: b, size: size, buffer: buf}, nil
@@ -1122,7 +1139,11 @@ func bufferSlice(buf C.CFTypeRef, off, len int) []byte {
 
 func (b *Buffer) Release() {
 	if b.buffer != 0 {
-		C.CFRelease(b.buffer)
+		if b.class != 0 && b.backend.dev != 0 {
+			b.backend.pool.put(b.class, b.buffer)
+		} else {
+			C.CFRelease(b.buffer)
+		}
 	}
 	*b = Buffer{}
 }

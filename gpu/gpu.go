@@ -96,12 +96,19 @@ type drawOps struct {
 	vertMemo    vertMemo
 	// cpuVerts makes every path op carry its vertices, for drawing
 	// with the CPU.
-	cpuVerts    bool
-	viewport    image.Point
-	clear       bool
-	clearColor  f32color.RGBA
-	imageOps    []imageOp
-	pathOps     []*pathOp
+	cpuVerts   bool
+	viewport   image.Point
+	clear      bool
+	clearColor f32color.RGBA
+	imageOps   []imageOp
+	pathOps    []*pathOp
+	// newPaths, newVerts, newEnds, newData and newKeys are the scratch space of
+	// buildPaths.
+	newPaths    []*pathOp
+	newVerts    []byte
+	newEnds     []int
+	newData     []pathData
+	newKeys     map[opKey]struct{}
 	pathOpCache []pathOp
 	qs          quadSplitter
 	// stroker keeps its buffers from one stroked path to the next.
@@ -1076,9 +1083,47 @@ func (d *drawOps) collect(root *op.Ops, viewport image.Point) {
 	d.collectOps(&d.reader, viewf)
 }
 
+// buildPaths makes the GPU data of the paths not in the cache. The
+// vertices of the small ones go in one buffer.
 func (d *drawOps) buildPaths(ctx driver.Device) {
+	d.newPaths = d.newPaths[:0]
+	d.newVerts = d.newVerts[:0]
+	d.newEnds = d.newEnds[:0]
+	if d.newKeys == nil {
+		d.newKeys = make(map[opKey]struct{})
+	}
+	clear(d.newKeys)
+	for _, p := range d.pathOps {
+		if v, exists := d.pathCache.get(p.pathKey); exists && v.data.data != nil {
+			continue
+		}
+		// Only the first op of a path has its vertices: the others
+		// hold its commands, expecting the GPU data in the cache.
+		if _, dup := d.newKeys[p.pathKey]; dup {
+			continue
+		}
+		d.newKeys[p.pathKey] = struct{}{}
+		if n := len(p.pathVerts); n > 0 && n < sharedPathMax {
+			d.newPaths = append(d.newPaths, p)
+			d.newVerts = append(d.newVerts, p.pathVerts...)
+			d.newEnds = append(d.newEnds, len(d.newVerts))
+		}
+	}
+	if len(d.newPaths) > 0 {
+		d.newData = buildPaths(ctx, d.newVerts, d.newEnds, d.newData[:0])
+		for i, p := range d.newPaths {
+			v, _ := d.pathCache.get(p.pathKey)
+			d.pathCache.put(p.pathKey, opCacheValue{
+				data:   d.newData[i],
+				bounds: p.bounds,
+				hash:   v.hash,
+			})
+		}
+		clear(d.newData)
+	}
 	for _, p := range d.pathOps {
 		if v, exists := d.pathCache.get(p.pathKey); !exists || v.data.data == nil {
+			// A large or empty path.
 			data := buildPath(ctx, p.pathVerts)
 			d.pathCache.put(p.pathKey, opCacheValue{
 				data:   data,
@@ -1088,6 +1133,7 @@ func (d *drawOps) buildPaths(ctx driver.Device) {
 		}
 		p.pathVerts = nil
 	}
+	clear(d.newPaths)
 }
 
 func (d *drawOps) newPathOp() *pathOp {
