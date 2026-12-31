@@ -350,6 +350,16 @@ static CFTypeRef newBuffer(CFTypeRef devRef, NSUInteger size, MTLResourceOptions
 	}
 }
 
+static int deviceHasUnifiedMemory(CFTypeRef devRef) {
+	@autoreleasepool {
+		id<MTLDevice> dev = (__bridge id<MTLDevice>)devRef;
+		if (@available(macOS 10.15, iOS 13.0, *)) {
+			return dev.hasUnifiedMemory ? 1 : 0;
+		}
+		return 0;
+	}
+}
+
 static slice bufferContents(CFTypeRef bufRef) {
 	@autoreleasepool {
 		id<MTLBuffer> buf = (__bridge id<MTLBuffer>)bufRef;
@@ -442,6 +452,11 @@ type Backend struct {
 	queue    C.CFTypeRef
 	pixelFmt C.MTLPixelFormat
 
+	// unified is set when the CPU and GPU share memory, so that vertex
+	// buffers live in shared memory and are written in place instead of
+	// through the staging buffer and a blit.
+	unified bool
+
 	cmdBuffer     C.CFTypeRef
 	lastCmdBuffer C.CFTypeRef
 	renderEnc     C.CFTypeRef
@@ -497,6 +512,8 @@ type Buffer struct {
 	buffer  C.CFTypeRef
 	// class is the size of buffer when it comes from the pool, or 0.
 	class int
+	// shared is set when buffer is in memory the CPU writes directly.
+	shared bool
 
 	// store is the buffer contents for buffers not allocated on the GPU.
 	store []byte
@@ -528,6 +545,7 @@ func newMetalDevice(api driver.Metal) (driver.Device, error) {
 		queue:    queue,
 		pixelFmt: C.MTLPixelFormat(api.PixelFormat),
 		bufSizes: make([]uint32, bufferUnits),
+		unified:  C.deviceHasUnifiedMemory(dev) != 0,
 	}
 	return b, nil
 }
@@ -786,9 +804,13 @@ func (b *Backend) NewBuffer(typ driver.BufferBinding, size int) (driver.Buffer, 
 		class := poolClass(size)
 		buf := b.pool.get(class)
 		if buf == 0 {
-			buf = C.newBuffer(b.dev, C.NSUInteger(class), C.MTLResourceStorageModePrivate)
+			opts := C.MTLResourceOptions(C.MTLResourceStorageModePrivate)
+			if b.unified {
+				opts = C.MTLResourceStorageModeShared | C.MTLResourceCPUCacheModeWriteCombined
+			}
+			buf = C.newBuffer(b.dev, C.NSUInteger(class), opts)
 		}
-		return &Buffer{backend: b, size: size, buffer: buf, class: class}, nil
+		return &Buffer{backend: b, size: size, buffer: buf, class: class, shared: b.unified}, nil
 	}
 	buf := C.newBuffer(b.dev, C.NSUInteger(size), C.MTLResourceStorageModePrivate)
 	return &Buffer{backend: b, size: size, buffer: buf}, nil
@@ -1118,6 +1140,13 @@ func (b *Buffer) Upload(data []byte) {
 	}
 	if b.buffer == 0 {
 		copy(b.store, data)
+		return
+	}
+	if b.shared {
+		// Vertex buffers are uploaded once per frame at most, before the
+		// frame's draws are committed, and the GPU finished the last
+		// frame in BeginFrame: no draw in flight reads this memory.
+		copy(bufferStore(b.buffer), data)
 		return
 	}
 	buf, off := b.backend.stagingBuffer(len(data))
