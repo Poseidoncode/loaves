@@ -2,7 +2,11 @@
 
 package app
 
-import "image"
+import (
+	"image"
+	"net/url"
+	"strings"
+)
 
 // FileDropKind tells which part of a drag of files from the operating
 // system, a file manager for example, a [FileDropEvent] reports.
@@ -44,17 +48,18 @@ func (k FileDropKind) String() string {
 // every drag of files, so the pointer shows the "copy" cursor over the
 // whole window; a program decides on FileDrop where to use the files.
 //
-// FileDropEvent is supported on macOS and Windows. Windows reports only
-// FileDrop, since the system does not tell the window about the drag
-// before the drop.
+// FileDropEvent is supported on macOS, Windows and X11. Windows reports
+// only FileDrop, since the system does not tell the window about the drag
+// before the drop. On X11 the drag source hands over the files only at the
+// drop, so FileDragEnter has no Paths there.
 type FileDropEvent struct {
 	Kind FileDropKind
 	// Position is where the pointer is, in pixels from the top left of the
 	// area the program draws in, the same coordinates as pointer events.
 	// It is zero for FileDragLeave.
 	Position image.Point
-	// Paths are absolute file or folder paths. Set for FileDragEnter and
-	// FileDrop.
+	// Paths are absolute file or folder paths. Set for FileDrop, and for
+	// FileDragEnter where the system tells them (macOS).
 	Paths []string
 }
 
@@ -68,4 +73,24 @@ func addFileDrop(q []FileDropEvent, e FileDropEvent) []FileDropEvent {
 		return q
 	}
 	return append(q, e)
+}
+
+// parseURIList returns the local paths in a text/uri-list, as file
+// managers on X11 send them: one URI per line, lines starting with # are
+// comments. Addresses that are not file: URIs of this machine are
+// skipped.
+func parseURIList(data []byte) []string {
+	var paths []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		u, err := url.Parse(line)
+		if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") || u.Path == "" {
+			continue
+		}
+		paths = append(paths, u.Path)
+	}
+	return paths
 }

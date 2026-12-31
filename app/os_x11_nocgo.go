@@ -94,6 +94,8 @@ type x11Window struct {
 	closing   *ClosingEvent
 	delivered *ClosingEvent
 
+	dnd xdndState
+
 	events      chan xgb.Event
 	wakeups     chan struct{}
 	notify      chan struct{}
@@ -553,6 +555,9 @@ func (w *x11Window) handleEvent(xev xgb.Event) bool {
 	case xproto.MappingNotifyEvent:
 		w.loadKeymap()
 	case xproto.SelectionNotifyEvent:
+		if w.xdndFiles(e) {
+			break
+		}
 		if e.Property != w.atoms.clipboardContent || e.Selection != w.atoms.clipboard {
 			break
 		}
@@ -578,6 +583,9 @@ func (w *x11Window) handleEvent(xev xgb.Event) bool {
 	case xproto.SelectionRequestEvent:
 		w.selectionRequest(e)
 	case xproto.ClientMessageEvent:
+		if w.xdndMessage(e) {
+			break
+		}
 		if e.Format == 32 && xproto.Atom(e.Data.Data32[0]) == w.atoms.evDelWindow {
 			if w.closing != nil {
 				return true
@@ -1090,6 +1098,7 @@ func newX11Window(gioWin *callbacks, options []Option) error {
 	a.wmStateMaximizedVert = w.atom("_NET_WM_STATE_MAXIMIZED_VERT")
 	a.wmChangeState = w.atom("WM_CHANGE_STATE")
 	a.incr = w.atom("INCR")
+	w.initXDND()
 
 	// WM_HINTS with the input hint, so window managers give the window
 	// keyboard focus.

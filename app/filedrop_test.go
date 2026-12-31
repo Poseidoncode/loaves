@@ -79,3 +79,15 @@ func TestFileDropPositionBelowDecorations(t *testing.T) {
 		t.Errorf("position %v, want %v (window position minus the title bar)", got.Position, want)
 	}
 }
+
+func TestParseURIList(t *testing.T) {
+	in := "# a comment\r\nfile:///home/ada/a%20b.txt\r\nfile://localhost/tmp/%E6%AA%94%E6%A1%88\r\n" +
+		"http://example.com/x\r\nfile://other-host/etc/passwd\r\n\r\nfile:///srv/dir/\r\n"
+	want := []string{"/home/ada/a b.txt", "/tmp/檔案", "/srv/dir/"}
+	if got := parseURIList([]byte(in)); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := parseURIList(nil); got != nil {
+		t.Errorf("empty list gave %q", got)
+	}
+}
