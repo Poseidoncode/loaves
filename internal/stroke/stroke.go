@@ -100,70 +100,68 @@ func (qs *StrokeQuads) arc(f1, f2 f32.Point, angle float32) {
 	}
 }
 
-// split splits a slice of quads into slices of quads grouped
-// by contours (ie: splitted at move-to boundaries).
-func (qs StrokeQuads) split() []StrokeQuads {
-	if len(qs) == 0 {
-		return nil
-	}
-
-	var (
-		c uint32
-		o []StrokeQuads
-		i = len(o)
-	)
-	for _, q := range qs {
-		if q.Contour != c {
-			c = q.Contour
-			i = len(o)
-			o = append(o, StrokeQuads{})
-		}
-		o[i] = append(o[i], q)
-	}
-
-	return o
+// Stroker converts strokes to filled outlines. It keeps its buffers from
+// one call to the next, so that stroking the paths of every frame doesn't
+// allocate once the buffers have grown. The zero Stroker is ready to use.
+type Stroker struct {
+	quads   StrokeQuads // the path, decoded
+	scratch []QuadSegment
+	states  []strokeState
+	seg     StrokeQuads // one flattened segment
+	rhs     StrokeQuads
+	lhs     StrokeQuads
+	out     StrokeQuads
 }
 
-func (qs StrokeQuads) stroke(stroke StrokeStyle) StrokeQuads {
-	var (
-		o  StrokeQuads
-		hw = 0.5 * stroke.Width
-	)
-
-	for _, ps := range qs.split() {
-		rhs, lhs := ps.offset(hw, stroke)
-		switch lhs {
-		case nil:
-			o = o.append(rhs)
-		default:
-			// Closed path.
-			// Inner path should go opposite direction to cancel outer path.
-			switch {
-			case ps.ccw():
-				lhs = lhs.reverse()
-				o = o.append(rhs)
-				o = o.append(lhs)
-			default:
-				rhs = rhs.reverse()
-				o = o.append(lhs)
-				o = o.append(rhs)
-			}
+// Stroke returns the outline of the path in pathData stroked with style.
+// The result is valid until the next call.
+func (s *Stroker) Stroke(style StrokeStyle, pathData []byte) StrokeQuads {
+	s.quads = decodeToStrokeQuads(s.quads[:0], &s.scratch, pathData)
+	s.out = s.out[:0]
+	hw := 0.5 * style.Width
+	// Stroke each contour: each run of quads with the same contour
+	// number, as split at move-to boundaries.
+	for qs := s.quads; len(qs) > 0; {
+		n := 1
+		for n < len(qs) && qs[n].Contour == qs[0].Contour {
+			n++
 		}
+		s.strokeContour(qs[:n], hw, style)
+		qs = qs[n:]
 	}
-
-	return o
+	return s.out
 }
 
-// offset returns the right-hand and left-hand sides of the path, offset by
-// the half-width hw.
-// The stroke handles how segments are joined and ends are capped.
-func (qs StrokeQuads) offset(hw float32, stroke StrokeStyle) (rhs, lhs StrokeQuads) {
+// strokeContour appends the outline of one contour to s.out.
+func (s *Stroker) strokeContour(ps StrokeQuads, hw float32, style StrokeStyle) {
+	if !s.offset(ps, hw, style) {
+		s.out = s.out.append(s.rhs)
+		return
+	}
+	// Closed path.
+	// Inner path should go opposite direction to cancel outer path.
+	if ps.ccw() {
+		s.lhs.reverse()
+		s.out = s.out.append(s.rhs)
+		s.out = s.out.append(s.lhs)
+	} else {
+		s.rhs.reverse()
+		s.out = s.out.append(s.lhs)
+		s.out = s.out.append(s.rhs)
+	}
+}
+
+// offset computes the right-hand and left-hand sides of the contour qs,
+// offset by the half-width hw, into s.rhs and s.lhs, and reports whether
+// the contour is closed. The stroke handles how segments are joined and
+// ends are capped. For an open contour s.rhs holds the whole outline.
+func (s *Stroker) offset(qs StrokeQuads, hw float32, stroke StrokeStyle) (closed bool) {
 	var (
-		states []strokeState
-		beg    = qs[0].Quad.From
-		end    = qs[len(qs)-1].Quad.To
-		closed = beg == end
+		beg = qs[0].Quad.From
+		end = qs[len(qs)-1].Quad.To
 	)
+	closed = beg == end
+	states := s.states[:0]
 	for i := range qs {
 		q := qs[i].Quad
 
@@ -183,10 +181,14 @@ func (qs StrokeQuads) offset(hw float32, stroke StrokeStyle) (rhs, lhs StrokeQua
 			ctl: q.Ctrl,
 		})
 	}
+	s.states = states
 
+	rhs, lhs := s.rhs[:0], s.lhs[:0]
 	for i, state := range states {
-		rhs = rhs.append(strokeQuadBezier(state, +hw, strokeTolerance))
-		lhs = lhs.append(strokeQuadBezier(state, -hw, strokeTolerance))
+		s.seg = flattenQuadBezier(s.seg[:0], state.p0, state.ctl, state.p1, +hw, strokeTolerance)
+		rhs = rhs.append(s.seg)
+		s.seg = flattenQuadBezier(s.seg[:0], state.p0, state.ctl, state.p1, -hw, strokeTolerance)
+		lhs = lhs.append(s.seg)
 
 		// join the current and next segments
 		if hasNext := i+1 < len(states); hasNext || closed {
@@ -206,14 +208,15 @@ func (qs StrokeQuads) offset(hw float32, stroke StrokeStyle) (rhs, lhs StrokeQua
 	if closed {
 		rhs.close()
 		lhs.close()
-		return rhs, lhs
+		s.rhs, s.lhs = rhs, lhs
+		return true
 	}
 
 	qbeg := &states[0]
 	qend := &states[len(states)-1]
 
 	// Default to counter-clockwise direction.
-	lhs = lhs.reverse()
+	lhs.reverse()
 	strokePathCap(stroke, &rhs, hw, qend.p1, qend.n1)
 
 	rhs = rhs.append(lhs)
@@ -221,7 +224,8 @@ func (qs StrokeQuads) offset(hw float32, stroke StrokeStyle) (rhs, lhs StrokeQua
 
 	rhs.close()
 
-	return rhs, nil
+	s.rhs, s.lhs = rhs, lhs
+	return false
 }
 
 func (qs *StrokeQuads) close() {
@@ -241,57 +245,50 @@ func (qs *StrokeQuads) close() {
 	})
 }
 
-// ccw returns whether the path is counter-clockwise.
+// ccw returns whether the contour is counter-clockwise.
 func (qs StrokeQuads) ccw() bool {
 	// Use the Shoelace formula:
 	//  https://en.wikipedia.org/wiki/Shoelace_formula
 	var area float32
-	for _, ps := range qs.split() {
-		for i := 1; i < len(ps); i++ {
-			pi := ps[i].Quad.To
-			pj := ps[i-1].Quad.To
-			area += (pi.X - pj.X) * (pi.Y + pj.Y)
-		}
+	for i := 1; i < len(qs); i++ {
+		pi := qs[i].Quad.To
+		pj := qs[i-1].Quad.To
+		area += (pi.X - pj.X) * (pi.Y + pj.Y)
 	}
 	return area <= 0.0
 }
 
-func (qs StrokeQuads) reverse() StrokeQuads {
-	if len(qs) == 0 {
-		return nil
+// reverse reverses the direction of the quads in place.
+func (qs StrokeQuads) reverse() {
+	for i, j := 0, len(qs)-1; i <= j; i, j = i+1, j-1 {
+		qi, qj := qs[i], qs[j]
+		qi.Quad.To, qi.Quad.From = qi.Quad.From, qi.Quad.To
+		qj.Quad.To, qj.Quad.From = qj.Quad.From, qj.Quad.To
+		qs[i], qs[j] = qj, qi
 	}
-
-	ps := make(StrokeQuads, 0, len(qs))
-	for i := range qs {
-		q := qs[len(qs)-1-i]
-		q.Quad.To, q.Quad.From = q.Quad.From, q.Quad.To
-		ps = append(ps, q)
-	}
-
-	return ps
 }
 
+// append appends ps to qs, copying ps.
 func (qs StrokeQuads) append(ps StrokeQuads) StrokeQuads {
-	switch {
-	case len(ps) == 0:
+	if len(ps) == 0 {
 		return qs
-	case len(qs) == 0:
-		return ps
 	}
 
 	// Consolidate quads and smooth out rounding errors.
 	// We need to also check for the strokeTolerance to correctly handle
 	// join/cap points or on-purpose disjoint quads.
-	p0 := qs[len(qs)-1].Quad.To
-	p1 := ps[0].Quad.From
-	if p0 != p1 && lenPt(p0.Sub(p1)) < strokeTolerance {
-		qs = append(qs, StrokeQuad{
-			Quad: QuadSegment{
-				From: p0,
-				Ctrl: p0.Add(p1).Mul(0.5),
-				To:   p1,
-			},
-		})
+	if len(qs) > 0 {
+		p0 := qs[len(qs)-1].Quad.To
+		p1 := ps[0].Quad.From
+		if p0 != p1 && lenPt(p0.Sub(p1)) < strokeTolerance {
+			qs = append(qs, StrokeQuad{
+				Quad: QuadSegment{
+					From: p0,
+					Ctrl: p0.Add(p1).Mul(0.5),
+					To:   p1,
+				},
+			})
+		}
 	}
 	return append(qs, ps...)
 }
@@ -420,13 +417,6 @@ func quadBezierD2(p0, p1, p2 f32.Point, t float32) f32.Point {
 	return p.Mul(2)
 }
 
-func strokeQuadBezier(state strokeState, d, flatness float32) StrokeQuads {
-	// Gio strokes are only quadratic Bézier curves, w/o any inflection point.
-	// So we just have to flatten them.
-	var qs StrokeQuads
-	return flattenQuadBezier(qs, state.p0, state.ctl, state.p1, d, flatness)
-}
-
 // flattenQuadBezier splits a Bézier quadratic curve into linear sub-segments,
 // themselves also encoded as Bézier (degenerate, flat) quadratic curves.
 func flattenQuadBezier(qs StrokeQuads, p0, p1, p2 f32.Point, d, flatness float32) StrokeQuads {
@@ -504,6 +494,14 @@ func quadBezierSplit(p0, p1, p2 f32.Point, t float32) (f32.Point, f32.Point, f32
 func strokePathRoundJoin(rhs, lhs *StrokeQuads, hw float32, pivot, n0, n1 f32.Point, r0, r1 float32) {
 	rp := pivot.Add(n1)
 	lp := pivot.Sub(n1)
+	if !joinNeedsArc(hw, n0, n1) {
+		// The arc would be closer to a straight line than the
+		// tolerance, as for most joins of a dense polyline such as a
+		// chart's.
+		rhs.lineTo(rp)
+		lhs.lineTo(lp)
+		return
+	}
 	angle := angleBetween(n0, n1)
 	switch {
 	case angle <= 0:
@@ -519,6 +517,21 @@ func strokePathRoundJoin(rhs, lhs *StrokeQuads, hw float32, pivot, n0, n1 f32.Po
 		rhs.lineTo(rp) // Add a line to accommodate for rounding errors.
 		lhs.lineTo(lp)
 	}
+}
+
+// joinNeedsArc reports whether the round join of two segments with the
+// normals n0 and n1, both of length hw, strays further than
+// strokeTolerance from a straight line: whether its sagitta,
+// hw·(1-cos(θ/2)), is at least strokeTolerance, θ being the angle
+// between the normals.
+func joinNeedsArc(hw float32, n0, n1 f32.Point) bool {
+	hh := float64(hw) * float64(hw)
+	if hh == 0 {
+		return false
+	}
+	cos := (float64(n0.X)*float64(n1.X) + float64(n0.Y)*float64(n1.Y)) / hh
+	cos = max(-1, min(1, cos))
+	return float64(hw)*(1-math.Sqrt((1+cos)/2)) >= strokeTolerance
 }
 
 // strokePathCap caps the provided path qs, according to the provided stroke operation.
@@ -627,15 +640,18 @@ func dist(p1, p2 f32.Point) float64 {
 	return math.Hypot(dx, dy)
 }
 
+// StrokePathCommands returns the outline of the path in scene stroked
+// with style. To stroke many paths, use a Stroker, which reuses its
+// buffers.
 func StrokePathCommands(style StrokeStyle, scene []byte) StrokeQuads {
-	quads := decodeToStrokeQuads(scene)
-	return quads.stroke(style)
+	var s Stroker
+	return s.Stroke(style, scene)
 }
 
-// decodeToStrokeQuads decodes scene commands to quads ready to stroke.
-func decodeToStrokeQuads(pathData []byte) StrokeQuads {
-	quads := make(StrokeQuads, 0, 2*len(pathData)/(scene.CommandSize+4))
-	scratch := make([]QuadSegment, 0, 10)
+// decodeToStrokeQuads appends the quads of the scene commands in
+// pathData to quads, ready to stroke. scratch is space for splitting
+// cubic curves.
+func decodeToStrokeQuads(quads StrokeQuads, scratch *[]QuadSegment, pathData []byte) StrokeQuads {
 	for len(pathData) >= scene.CommandSize+4 {
 		contour := binary.LittleEndian.Uint32(pathData)
 		cmd := ops.DecodeCommand(pathData[4:])
@@ -644,30 +660,18 @@ func decodeToStrokeQuads(pathData []byte) StrokeQuads {
 			var q QuadSegment
 			q.From, q.To = scene.DecodeLine(cmd)
 			q.Ctrl = q.From.Add(q.To).Mul(.5)
-			quad := StrokeQuad{
-				Contour: contour,
-				Quad:    q,
-			}
-			quads = append(quads, quad)
+			quads = append(quads, StrokeQuad{Contour: contour, Quad: q})
 		case scene.OpGap:
 			// Ignore gaps for strokes.
 		case scene.OpQuad:
 			var q QuadSegment
 			q.From, q.Ctrl, q.To = scene.DecodeQuad(cmd)
-			quad := StrokeQuad{
-				Contour: contour,
-				Quad:    q,
-			}
-			quads = append(quads, quad)
+			quads = append(quads, StrokeQuad{Contour: contour, Quad: q})
 		case scene.OpCubic:
 			from, ctrl0, ctrl1, to := scene.DecodeCubic(cmd)
-			scratch = SplitCubic(from, ctrl0, ctrl1, to, scratch[:0])
-			for _, q := range scratch {
-				quad := StrokeQuad{
-					Contour: contour,
-					Quad:    q,
-				}
-				quads = append(quads, quad)
+			*scratch = SplitCubic(from, ctrl0, ctrl1, to, (*scratch)[:0])
+			for _, q := range *scratch {
+				quads = append(quads, StrokeQuad{Contour: contour, Quad: q})
 			}
 		default:
 			panic("unsupported scene command")

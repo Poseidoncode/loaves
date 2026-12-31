@@ -104,7 +104,9 @@ type drawOps struct {
 	pathOps     []*pathOp
 	pathOpCache []pathOp
 	qs          quadSplitter
-	pathCache   *opCache
+	// stroker keeps its buffers from one stroked path to the next.
+	stroker   stroke.Stroker
+	pathCache *opCache
 }
 
 type opacityLayer struct {
@@ -1683,7 +1685,7 @@ func (d *drawOps) buildVerts(pathData []byte, tr f32.Affine2D, outline bool, str
 		ss := stroke.StrokeStyle{
 			Width: strWidth,
 		}
-		quads := stroke.StrokePathCommands(ss, pathData)
+		quads := d.stroker.Stroke(ss, pathData)
 		for _, quad := range quads {
 			d.qs.contour = quad.Contour
 			quad.Quad = quad.Quad.Transform(tr)
