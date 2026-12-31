@@ -5,6 +5,7 @@ package text
 import (
 	"bytes"
 	"fmt"
+	xdraw "golang.org/x/image/draw"
 	"image"
 	"io"
 	"log"
@@ -651,6 +652,22 @@ func floatToFixed(f float32) fixed.Int26_6 {
 	return fixed.Int26_6(f * 64)
 }
 
+// shrinkBitmap scales a bitmap glyph down to about the size it is drawn
+// at. Colour emoji come as images of 100 pixels or more, drawn at 20 or
+// 30: sampled as they are, the image shows as speckles, since the GPU
+// takes a few of its pixels and skips the rest. A bitmap that is at most
+// one and a half times the target is left as it is, to be scaled by the
+// GPU.
+func shrinkBitmap(img image.Image, target image.Point) image.Image {
+	src := img.Bounds().Size()
+	if target.X <= 0 || target.Y <= 0 || src.X*2 <= target.X*3 && src.Y*2 <= target.Y*3 {
+		return img
+	}
+	dst := image.NewRGBA(image.Rectangle{Max: target})
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), xdraw.Src, nil)
+	return dst
+}
+
 // Bitmaps returns an op.CallOp that will display all bitmap glyphs within gs.
 // The positioning of the bitmaps uses the same logic as Shape(), so the returned
 // CallOp can be added at the same offset as the path data returned by Shape()
@@ -683,6 +700,16 @@ func (s *shaperImpl) Bitmaps(ops *op.Ops, gs []Glyph) op.CallOp {
 		case font.GlyphBitmap:
 			var imgOp paint.ImageOp
 			var imgSize image.Point
+			glyphSize := image.Rectangle{
+				Min: image.Point{
+					X: g.Bounds.Min.X.Round(),
+					Y: g.Bounds.Min.Y.Round(),
+				},
+				Max: image.Point{
+					X: g.Bounds.Max.X.Round(),
+					Y: g.Bounds.Max.Y.Round(),
+				},
+			}.Size()
 			bitmapData, ok := s.bitmapGlyphCache.Get(g.ID)
 			if !ok {
 				var img image.Image
@@ -702,6 +729,7 @@ func (s *shaperImpl) Bitmaps(ops *op.Ops, gs []Glyph) op.CallOp {
 					// Unknown format.
 					continue
 				}
+				img = shrinkBitmap(img, glyphSize)
 				imgOp = paint.NewImageOp(img)
 				imgSize = img.Bounds().Size()
 				s.bitmapGlyphCache.Put(g.ID, bitmap{img: imgOp, size: imgSize})
@@ -715,16 +743,6 @@ func (s *shaperImpl) Bitmaps(ops *op.Ops, gs []Glyph) op.CallOp {
 			})).Push(ops)
 			cl := clip.Rect{Max: imgSize}.Push(ops)
 
-			glyphSize := image.Rectangle{
-				Min: image.Point{
-					X: g.Bounds.Min.X.Round(),
-					Y: g.Bounds.Min.Y.Round(),
-				},
-				Max: image.Point{
-					X: g.Bounds.Max.X.Round(),
-					Y: g.Bounds.Max.Y.Round(),
-				},
-			}.Size()
 			aff := op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Point{
 				X: float32(glyphSize.X) / float32(imgSize.X),
 				Y: float32(glyphSize.Y) / float32(imgSize.Y),

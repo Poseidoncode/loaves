@@ -575,7 +575,7 @@ func (q *Router) executeCommand(c Command) stateChange {
 	case clipboard.WriteCmd:
 		q.cqueue.ProcessWriteClipboard(req)
 	case clipboard.ReadCmd:
-		state.clipboardState = q.cqueue.ProcessReadClipboard(state.clipboardState, req.Tag)
+		state.clipboardState = q.cqueue.ProcessReadClipboard(state.clipboardState, req)
 	case pointer.GrabCmd:
 		state.pointerState, evts = q.pointer.queue.grab(state.pointerState, req)
 	case op.InvalidateCmd:
@@ -755,7 +755,19 @@ func (q *Router) WriteClipboard() (mime string, content []byte, ok bool) {
 // ClipboardRequested reports if any new handler is waiting
 // to read the clipboard.
 func (q *Router) ClipboardRequested() bool {
-	return q.cqueue.ClipboardRequested(q.lastState().clipboardState)
+	return len(q.ClipboardReads()) > 0
+}
+
+// ClipboardReads returns the clipboard formats handlers have started
+// waiting for. Text is [clipboard.Text].
+func (q *Router) ClipboardReads() []string {
+	return q.cqueue.ClipboardReads(q.lastState().clipboardState)
+}
+
+// WriteClipboardItems returns every format to be copied to the clipboard
+// as one entry, if any.
+func (q *Router) WriteClipboardItems() []clipboard.Item {
+	return q.cqueue.WriteClipboardItems()
 }
 
 // Cursor returns the last cursor set.

@@ -3,6 +3,7 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
@@ -22,6 +23,7 @@ import (
 	syscall "golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"github.com/Poseidoncode/loaves/io/clipboard"
 	"github.com/Poseidoncode/loaves/io/transfer"
 
 	gowindows "golang.org/x/sys/windows"
@@ -1086,6 +1088,87 @@ func (w *window) writeClipboard(s string) error {
 		return err
 	}
 	return nil
+}
+
+// clipboardFormat returns the Windows clipboard format for a MIME type:
+// CF_UNICODETEXT for text, and a registered format for the others.
+func clipboardFormat(mime string) (uint32, error) {
+	switch k := clipboard.Kind(mime); k {
+	case clipboard.Text:
+		return windows.CF_UNICODETEXT, nil
+	case "text/html":
+		return windows.RegisterClipboardFormat("HTML Format")
+	case "image/png":
+		return windows.RegisterClipboardFormat("PNG")
+	default:
+		return windows.RegisterClipboardFormat(k)
+	}
+}
+
+func (w *window) WriteClipboardItems(items []clipboard.Item) {
+	if err := windows.OpenClipboard(w.hwnd); err != nil {
+		return
+	}
+	defer windows.CloseClipboard()
+	if err := windows.EmptyClipboard(); err != nil {
+		return
+	}
+	for _, it := range items {
+		format, err := clipboardFormat(it.Type)
+		if err != nil {
+			continue
+		}
+		var data []byte
+		switch clipboard.Kind(it.Type) {
+		case clipboard.Text:
+			u16, err := gowindows.UTF16FromString(string(it.Data))
+			if err != nil {
+				continue
+			}
+			data = unsafe.Slice((*byte)(unsafe.Pointer(&u16[0])), len(u16)*2)
+		case "text/html":
+			data = append(cfHTMLEncode(it.Data), 0)
+		default:
+			data = it.Data
+		}
+		mem, err := windows.GlobalAlloc(len(data) + 1)
+		if err != nil {
+			continue
+		}
+		ptr, err := windows.GlobalLock(mem)
+		if err != nil {
+			windows.GlobalFree(mem)
+			continue
+		}
+		copy(unsafe.Slice((*byte)(ptr), len(data)), data)
+		windows.GlobalUnlock(mem)
+		if err := windows.SetClipboardData(format, mem); err != nil {
+			windows.GlobalFree(mem)
+		}
+	}
+}
+
+func (w *window) ReadClipboardType(typ string) {
+	var data []byte
+	if format, err := clipboardFormat(typ); err == nil && windows.OpenClipboard(w.hwnd) == nil {
+		if mem, err := windows.GetClipboardData(format); err == nil {
+			size := windows.GlobalSize(mem)
+			if ptr, err := windows.GlobalLock(mem); err == nil {
+				data = bytes.Clone(unsafe.Slice((*byte)(ptr), size))
+				windows.GlobalUnlock(mem)
+			}
+		}
+		windows.CloseClipboard()
+	}
+	if clipboard.Kind(typ) == "text/html" && len(data) > 0 {
+		data = cfHTMLDecode(data)
+	}
+	w.ProcessEvent(transfer.DataEvent{
+		Type: typ,
+		Open: func() io.ReadCloser {
+			return io.NopCloser(bytes.NewReader(data))
+		},
+	})
 }
 
 func (w *window) SetCursor(cursor pointer.Cursor) {

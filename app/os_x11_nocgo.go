@@ -12,6 +12,7 @@ package app
 // Input methods are reached through IBus over D-Bus, as with cgo.
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -32,6 +33,7 @@ import (
 	"github.com/Poseidoncode/loaves/app/internal/fcitx"
 	"github.com/Poseidoncode/loaves/app/internal/ibus"
 	"github.com/Poseidoncode/loaves/f32"
+	"github.com/Poseidoncode/loaves/io/clipboard"
 	"github.com/Poseidoncode/loaves/io/event"
 	"github.com/Poseidoncode/loaves/io/key"
 	"github.com/Poseidoncode/loaves/io/pointer"
@@ -79,10 +81,14 @@ type x11Window struct {
 	animating   bool
 	pointerBtns pointer.Buttons
 	clipboard   struct {
+		// content is the text on offer, if hasText.
 		content []byte
-		// incoming collects a large paste that arrives in parts.
-		incoming []byte
-		reading  bool
+		hasText bool
+		// formats are the other formats on offer, by the atom of their
+		// MIME type.
+		formats map[xproto.Atom][]byte
+		// reads are the pastes under way, by the target requested.
+		reads map[xproto.Atom]*clipRead
 		// outgoing holds large copies being sent in parts, by
 		// requestor window and property.
 		outgoing map[incrKey]*incrTransfer
@@ -129,16 +135,54 @@ func (w *x11Window) window() (uintptr, int, int) {
 
 func (w *x11Window) SetAnimating(anim bool) { w.animating = anim }
 
-func (w *x11Window) ReadClipboard() {
-	// Forget an earlier paste in parts that never completed.
-	w.clipboard.reading = false
-	w.clipboard.incoming = nil
-	xproto.DeleteProperty(w.conn, w.xw, w.atoms.clipboardContent)
-	xproto.ConvertSelection(w.conn, w.xw, w.atoms.clipboard, w.atoms.utf8string, w.atoms.clipboardContent, xproto.TimeCurrentTime)
+func (w *x11Window) ReadClipboard() { w.ReadClipboardType(clipboard.Text) }
+
+// ReadClipboardType asks the selection owner for one format. The answer
+// arrives as a SelectionNotify, in parts when it is large.
+func (w *x11Window) ReadClipboardType(typ string) {
+	kind := clipboard.Kind(typ)
+	target, prop := w.atoms.utf8string, w.atoms.clipboardContent
+	if kind != clipboard.Text {
+		target, prop = w.atom(kind), w.atom("LOAVES_CLIPBOARD_"+kind)
+	}
+	if w.clipboard.reads == nil {
+		w.clipboard.reads = make(map[xproto.Atom]*clipRead)
+	}
+	// This forgets an earlier paste in parts that never completed.
+	w.clipboard.reads[target] = &clipRead{typ: typ, prop: prop}
+	xproto.DeleteProperty(w.conn, w.xw, prop)
+	xproto.ConvertSelection(w.conn, w.xw, w.atoms.clipboard, target, prop, xproto.TimeCurrentTime)
+}
+
+// clipRead is a paste of one format that waits for the owner.
+type clipRead struct {
+	typ  string
+	prop xproto.Atom
+	// incoming collects a large paste that arrives in parts.
+	incoming []byte
+	incr     bool
 }
 
 func (w *x11Window) WriteClipboard(mime string, s []byte) {
-	w.clipboard.content = s
+	w.WriteClipboardItems([]clipboard.Item{{Type: mime, Data: s}})
+}
+
+// WriteClipboardItems takes the selections and offers every item in its
+// own format.
+func (w *x11Window) WriteClipboardItems(items []clipboard.Item) {
+	w.clipboard.content, w.clipboard.hasText = nil, false
+	w.clipboard.formats = nil
+	for _, it := range items {
+		kind := clipboard.Kind(it.Type)
+		if kind == clipboard.Text {
+			w.clipboard.content, w.clipboard.hasText = it.Data, true
+			continue
+		}
+		if w.clipboard.formats == nil {
+			w.clipboard.formats = make(map[xproto.Atom][]byte)
+		}
+		w.clipboard.formats[w.atom(kind)] = it.Data
+	}
 	xproto.SetSelectionOwner(w.conn, w.xw, w.atoms.clipboard, xproto.TimeCurrentTime)
 	xproto.SetSelectionOwner(w.conn, w.xw, w.atoms.primary, xproto.TimeCurrentTime)
 }
@@ -558,26 +602,48 @@ func (w *x11Window) handleEvent(xev xgb.Event) bool {
 		if w.xdndFiles(e) {
 			break
 		}
-		if e.Property != w.atoms.clipboardContent || e.Selection != w.atoms.clipboard {
+		rd := w.clipboard.reads[e.Target]
+		if rd == nil || e.Selection != w.atoms.clipboard {
+			break
+		}
+		text := clipboard.Kind(rd.typ) == clipboard.Text
+		if e.Property == xproto.AtomNone {
+			// The owner has no such format. A text paste is dropped as
+			// before; the others are answered with no data.
+			delete(w.clipboard.reads, e.Target)
+			if !text {
+				w.deliverData(rd.typ, nil)
+			}
 			break
 		}
 		r, err := xproto.GetProperty(w.conn, false, w.xw, e.Property, xproto.GetPropertyTypeAny, 0, 1<<24).Reply()
 		if err != nil {
+			delete(w.clipboard.reads, e.Target)
 			break
 		}
 		if r.Type == w.atoms.incr {
 			// A large paste arrives in parts: each time the property is
 			// deleted, the owner writes the next part, and an empty part
 			// ends it.
-			w.clipboard.reading = true
-			w.clipboard.incoming = w.clipboard.incoming[:0]
+			rd.incr = true
+			rd.incoming = rd.incoming[:0]
 			xproto.DeleteProperty(w.conn, w.xw, e.Property)
 			break
 		}
-		if r.Format != 8 || r.Type != w.atoms.utf8string {
+		delete(w.clipboard.reads, e.Target)
+		if text {
+			if r.Format == 8 && r.Type == w.atoms.utf8string {
+				w.deliverData(rd.typ, r.Value)
+			}
 			break
 		}
-		w.deliverPaste(string(r.Value))
+		// Some owners answer every target with the one thing they hold
+		// (xclip does), so the reply must be of the type that was asked.
+		if r.Format != 8 || r.Type != e.Target {
+			w.deliverData(rd.typ, nil)
+			break
+		}
+		w.deliverData(rd.typ, r.Value)
 	case xproto.PropertyNotifyEvent:
 		w.propertyChanged(e)
 	case xproto.SelectionRequestEvent:
@@ -613,41 +679,57 @@ func (w *x11Window) selectionRequest(e xproto.SelectionRequestEvent) {
 		}
 		xproto.SendEvent(w.conn, false, e.Requestor, 0, string(ev.Bytes()))
 	}
+	var c []byte
 	switch e.Target {
 	case w.atoms.targets:
-		formats := []xproto.Atom{w.atoms.targets, w.atoms.utf8string, w.atoms.plaintext, w.atoms.gtkTextBufferContents}
+		formats := []xproto.Atom{w.atoms.targets}
+		if w.clipboard.hasText {
+			formats = append(formats, w.atoms.utf8string, w.atoms.plaintext, w.atoms.gtkTextBufferContents)
+		}
+		for a := range w.clipboard.formats {
+			formats = append(formats, a)
+		}
 		buf := make([]byte, 4*len(formats))
 		for i, a := range formats {
 			binary.LittleEndian.PutUint32(buf[4*i:], uint32(a))
 		}
 		xproto.ChangeProperty(w.conn, xproto.PropModeReplace, e.Requestor, e.Property, w.atoms.atom, 32, uint32(len(formats)), buf)
 		notify(e.Property)
+		return
 	case w.atoms.plaintext, w.atoms.utf8string, w.atoms.gtkTextBufferContents:
-		c := w.clipboard.content
-		if len(c) > incrChunk {
-			// Too large for one request: send it in parts. The requestor
-			// deletes the property after reading each part.
-			k := incrKey{e.Requestor, e.Property}
-			if w.clipboard.outgoing == nil {
-				w.clipboard.outgoing = make(map[incrKey]*incrTransfer)
-			}
-			w.clipboard.outgoing[k] = &incrTransfer{data: c, target: e.Target}
-			if e.Requestor != w.xw {
-				// Our own window already reports property changes.
-				xproto.ChangeWindowAttributes(w.conn, e.Requestor, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
-			}
-			var size [4]byte
-			binary.LittleEndian.PutUint32(size[:], uint32(len(c)))
-			xproto.ChangeProperty(w.conn, xproto.PropModeReplace, e.Requestor, e.Property, w.atoms.incr, 32, 1, size[:])
-			notify(e.Property)
+		if !w.clipboard.hasText {
+			notify(xproto.AtomNone)
 			return
 		}
-		xproto.ChangeProperty(w.conn, xproto.PropModeReplace, e.Requestor, e.Property, e.Target, 8, uint32(len(c)), c)
-		notify(e.Property)
+		c = w.clipboard.content
 	default:
-		// Refuse the format, or the requestor waits for an answer.
-		notify(xproto.AtomNone)
+		var ok bool
+		if c, ok = w.clipboard.formats[e.Target]; !ok {
+			// Refuse the format, or the requestor waits for an answer.
+			notify(xproto.AtomNone)
+			return
+		}
 	}
+	if len(c) > incrChunk {
+		// Too large for one request: send it in parts. The requestor
+		// deletes the property after reading each part.
+		k := incrKey{e.Requestor, e.Property}
+		if w.clipboard.outgoing == nil {
+			w.clipboard.outgoing = make(map[incrKey]*incrTransfer)
+		}
+		w.clipboard.outgoing[k] = &incrTransfer{data: c, target: e.Target}
+		if e.Requestor != w.xw {
+			// Our own window already reports property changes.
+			xproto.ChangeWindowAttributes(w.conn, e.Requestor, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
+		}
+		var size [4]byte
+		binary.LittleEndian.PutUint32(size[:], uint32(len(c)))
+		xproto.ChangeProperty(w.conn, xproto.PropModeReplace, e.Requestor, e.Property, w.atoms.incr, 32, 1, size[:])
+		notify(e.Property)
+		return
+	}
+	xproto.ChangeProperty(w.conn, xproto.PropModeReplace, e.Requestor, e.Property, e.Target, 8, uint32(len(c)), c)
+	notify(e.Property)
 }
 
 // incrChunk is the size of each part of a large clipboard transfer. A
@@ -666,20 +748,19 @@ type incrTransfer struct {
 
 func (w *x11Window) propertyChanged(e xproto.PropertyNotifyEvent) {
 	switch {
-	case e.Window == w.xw && e.Atom == w.atoms.clipboardContent && e.State == xproto.PropertyNewValue && w.clipboard.reading:
+	case e.Window == w.xw && e.State == xproto.PropertyNewValue && w.incrRead(e.Atom) != nil:
+		target, rd := w.incrReadTarget(e.Atom)
 		r, err := xproto.GetProperty(w.conn, true, w.xw, e.Atom, xproto.GetPropertyTypeAny, 0, 1<<24).Reply()
 		if err != nil {
-			w.clipboard.reading = false
+			delete(w.clipboard.reads, target)
 			return
 		}
 		if len(r.Value) == 0 {
-			w.clipboard.reading = false
-			str := string(w.clipboard.incoming)
-			w.clipboard.incoming = nil
-			w.deliverPaste(str)
+			delete(w.clipboard.reads, target)
+			w.deliverData(rd.typ, rd.incoming)
 			return
 		}
-		w.clipboard.incoming = append(w.clipboard.incoming, r.Value...)
+		rd.incoming = append(rd.incoming, r.Value...)
 	case e.State == xproto.PropertyDelete:
 		k := incrKey{e.Window, e.Atom}
 		t, ok := w.clipboard.outgoing[k]
@@ -699,11 +780,31 @@ func (w *x11Window) propertyChanged(e xproto.PropertyNotifyEvent) {
 	}
 }
 
-func (w *x11Window) deliverPaste(str string) {
+// incrRead returns the paste in parts that waits on property prop.
+func (w *x11Window) incrRead(prop xproto.Atom) *clipRead {
+	_, rd := w.incrReadTarget(prop)
+	return rd
+}
+
+func (w *x11Window) incrReadTarget(prop xproto.Atom) (xproto.Atom, *clipRead) {
+	for t, rd := range w.clipboard.reads {
+		if rd.incr && rd.prop == prop {
+			return t, rd
+		}
+	}
+	return 0, nil
+}
+
+// deliverData hands the clipboard's data in one format to the handlers
+// waiting for it. Text arrives as clipboard.Text.
+func (w *x11Window) deliverData(typ string, data []byte) {
+	if clipboard.Kind(typ) == clipboard.Text {
+		typ = clipboard.Text
+	}
 	w.ProcessEvent(transfer.DataEvent{
-		Type: "application/text",
+		Type: typ,
 		Open: func() io.ReadCloser {
-			return io.NopCloser(strings.NewReader(str))
+			return io.NopCloser(bytes.NewReader(data))
 		},
 	})
 }

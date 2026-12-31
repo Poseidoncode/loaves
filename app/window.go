@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"io"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -17,11 +19,13 @@ import (
 	"github.com/Poseidoncode/loaves/gpu"
 	"github.com/Poseidoncode/loaves/internal/debug"
 	"github.com/Poseidoncode/loaves/internal/ops"
+	"github.com/Poseidoncode/loaves/io/clipboard"
 	"github.com/Poseidoncode/loaves/io/event"
 	"github.com/Poseidoncode/loaves/io/input"
 	"github.com/Poseidoncode/loaves/io/key"
 	"github.com/Poseidoncode/loaves/io/pointer"
 	"github.com/Poseidoncode/loaves/io/system"
+	"github.com/Poseidoncode/loaves/io/transfer"
 	"github.com/Poseidoncode/loaves/layout"
 	"github.com/Poseidoncode/loaves/op"
 	"github.com/Poseidoncode/loaves/text"
@@ -291,12 +295,7 @@ func (w *Window) updateState() {
 	if hint, ok := q.TextInputHint(); ok {
 		w.driver.SetInputHint(hint)
 	}
-	if mime, txt, ok := q.WriteClipboard(); ok {
-		w.driver.WriteClipboard(mime, txt)
-	}
-	if q.ClipboardRequested() {
-		w.driver.ReadClipboard()
-	}
+	w.processClipboard(q)
 	oldState := w.imeState
 	newState := oldState
 	newState.EditorState = q.EditorState()
@@ -1049,3 +1048,41 @@ func (t flushEvent) ImplementsEvent() {}
 // theFlushEvent avoids allocating garbage when sending
 // flushEvents.
 var theFlushEvent flushEvent
+
+// formatClipboard is implemented by the drivers that carry formats other
+// than text: macOS, Windows and X11 without cgo.
+type formatClipboard interface {
+	// WriteClipboardItems replaces the clipboard with one entry that has
+	// every item as a format.
+	WriteClipboardItems(items []clipboard.Item)
+	// ReadClipboardType delivers a transfer.DataEvent of the given type,
+	// with empty data if the clipboard has none.
+	ReadClipboardType(typ string)
+}
+
+func (w *Window) processClipboard(q *input.Router) {
+	if items := q.WriteClipboardItems(); len(items) > 0 {
+		if fc, ok := w.driver.(formatClipboard); ok {
+			fc.WriteClipboardItems(items)
+		} else {
+			// Text only: other formats can't be carried.
+			for _, it := range items {
+				if clipboard.Kind(it.Type) == clipboard.Text {
+					w.driver.WriteClipboard(it.Type, it.Data)
+				}
+			}
+		}
+	}
+	for _, typ := range q.ClipboardReads() {
+		switch fc, ok := w.driver.(formatClipboard); {
+		case typ == clipboard.Text:
+			w.driver.ReadClipboard()
+		case ok:
+			fc.ReadClipboardType(typ)
+		default:
+			w.processEvent(transfer.DataEvent{Type: typ, Open: emptyData})
+		}
+	}
+}
+
+func emptyData() io.ReadCloser { return io.NopCloser(strings.NewReader("")) }

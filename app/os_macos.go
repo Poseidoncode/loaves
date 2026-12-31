@@ -5,6 +5,7 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"io"
@@ -14,8 +15,10 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/Poseidoncode/loaves/internal/f32"
+	"github.com/Poseidoncode/loaves/io/clipboard"
 	"github.com/Poseidoncode/loaves/io/event"
 	"github.com/Poseidoncode/loaves/io/key"
 	"github.com/Poseidoncode/loaves/io/pointer"
@@ -58,6 +61,57 @@ static CFTypeRef readClipboard(void) {
 		NSPasteboard *p = NSPasteboard.generalPasteboard;
 		NSString *content = [p stringForType:NSPasteboardTypeString];
 		return (__bridge_retained CFTypeRef)content;
+	}
+}
+
+static NSPasteboardType pasteboardType(CFTypeRef mime) {
+	NSString *m = (__bridge NSString *)mime;
+	if ([m isEqualToString:@"text/html"]) return NSPasteboardTypeHTML;
+	if ([m isEqualToString:@"image/png"]) return NSPasteboardTypePNG;
+	if ([m isEqualToString:@"image/tiff"]) return NSPasteboardTypeTIFF;
+	if ([m isEqualToString:@"application/rtf"] || [m isEqualToString:@"text/rtf"]) return NSPasteboardTypeRTF;
+	if ([m isEqualToString:@"text/uri-list"]) return NSPasteboardTypeURL;
+	if ([m isEqualToString:@"text/csv"]) return @"public.comma-separated-values-text";
+	// Any other type is named by its MIME string.
+	return m;
+}
+
+// beginClipboard clears the pasteboard; addClipboard adds one format.
+static void beginClipboard(void) {
+	@autoreleasepool {
+		[NSPasteboard.generalPasteboard clearContents];
+	}
+}
+
+static void addClipboard(CFTypeRef mime, const void *data, int n, int isText) {
+	@autoreleasepool {
+		NSPasteboard *p = NSPasteboard.generalPasteboard;
+		NSPasteboardType t = isText ? NSPasteboardTypeString : pasteboardType(mime);
+		NSData *d = [NSData dataWithBytes:data length:n];
+		if ([t isEqualToString:NSPasteboardTypeString] || [t isEqualToString:NSPasteboardTypeHTML] || [t isEqualToString:NSPasteboardTypeRTF] || [t isEqualToString:NSPasteboardTypeURL]) {
+			NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+			if (s != nil) {
+				[p setString:s forType:t];
+				return;
+			}
+		}
+		[p setData:d forType:t];
+	}
+}
+
+// readClipboardData returns the bytes of one format, or NULL. The caller
+// frees the result with free.
+static void *readClipboardData(CFTypeRef mime, int *n) {
+	@autoreleasepool {
+		NSData *d = [NSPasteboard.generalPasteboard dataForType:pasteboardType(mime)];
+		*n = 0;
+		if (d == nil) {
+			return NULL;
+		}
+		*n = (int)d.length;
+		void *r = malloc(d.length ? d.length : 1);
+		memcpy(r, d.bytes, d.length);
+		return r;
 	}
 }
 
@@ -414,6 +468,41 @@ func (w *window) WriteClipboard(mime string, s []byte) {
 	cstr := stringToNSString(string(s))
 	defer C.CFRelease(cstr)
 	C.writeClipboard(cstr)
+}
+
+func (w *window) WriteClipboardItems(items []clipboard.Item) {
+	C.beginClipboard()
+	for _, it := range items {
+		mime := stringToNSString(it.Type)
+		var p unsafe.Pointer
+		if len(it.Data) > 0 {
+			p = unsafe.Pointer(&it.Data[0])
+		}
+		isText := C.int(0)
+		if clipboard.Kind(it.Type) == clipboard.Text {
+			isText = 1
+		}
+		C.addClipboard(mime, p, C.int(len(it.Data)), isText)
+		C.CFRelease(mime)
+	}
+}
+
+func (w *window) ReadClipboardType(typ string) {
+	mime := stringToNSString(typ)
+	defer C.CFRelease(mime)
+	var n C.int
+	p := C.readClipboardData(mime, &n)
+	var data []byte
+	if p != nil {
+		data = C.GoBytes(p, n)
+		C.free(p)
+	}
+	w.ProcessEvent(transfer.DataEvent{
+		Type: typ,
+		Open: func() io.ReadCloser {
+			return io.NopCloser(bytes.NewReader(data))
+		},
+	})
 }
 
 func (w *window) updateWindowMode() {

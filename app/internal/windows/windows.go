@@ -465,6 +465,7 @@ var (
 	_GlobalFree       = kernel32.NewProc("GlobalFree")
 	_GlobalLock       = kernel32.NewProc("GlobalLock")
 	_GlobalUnlock     = kernel32.NewProc("GlobalUnlock")
+	_GlobalSize       = kernel32.NewProc("GlobalSize")
 
 	user32                        = syscall.NewLazySystemDLL("user32.dll")
 	_AdjustWindowRectEx           = user32.NewProc("AdjustWindowRectEx")
@@ -502,6 +503,8 @@ var (
 	_MoveWindow                   = user32.NewProc("MoveWindow")
 	_MsgWaitForMultipleObjectsEx  = user32.NewProc("MsgWaitForMultipleObjectsEx")
 	_OpenClipboard                = user32.NewProc("OpenClipboard")
+	_RegisterClipboardFormat      = user32.NewProc("RegisterClipboardFormatW")
+	_IsClipboardFormatAvailable   = user32.NewProc("IsClipboardFormatAvailable")
 	_PeekMessage                  = user32.NewProc("PeekMessageW")
 	_PostMessage                  = user32.NewProc("PostMessageW")
 	_PostQuitMessage              = user32.NewProc("PostQuitMessage")
@@ -1131,4 +1134,30 @@ func DroppedFiles(hdrop uintptr) (paths []string, pos Point) {
 		paths = append(paths, string(utf16.Decode(buf[:r])))
 	}
 	return paths, pos
+}
+
+// GlobalSize returns the size in bytes of a global memory block.
+func GlobalSize(h syscall.Handle) int {
+	r, _, _ := _GlobalSize.Call(uintptr(h))
+	return int(r)
+}
+
+// RegisterClipboardFormat returns the id of the named clipboard format,
+// registering it if needed.
+func RegisterClipboardFormat(name string) (uint32, error) {
+	n, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	r, _, err := _RegisterClipboardFormat.Call(uintptr(unsafe.Pointer(n)))
+	if r == 0 {
+		return 0, fmt.Errorf("RegisterClipboardFormat: %v", err)
+	}
+	return uint32(r), nil
+}
+
+// IsClipboardFormatAvailable reports whether the clipboard has the format.
+func IsClipboardFormatAvailable(format uint32) bool {
+	r, _, _ := _IsClipboardFormatAvailable.Call(uintptr(format))
+	return r != 0
 }

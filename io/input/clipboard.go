@@ -8,45 +8,83 @@ import (
 
 	"github.com/Poseidoncode/loaves/io/clipboard"
 	"github.com/Poseidoncode/loaves/io/event"
+	"github.com/Poseidoncode/loaves/io/transfer"
 )
 
 // clipboardState contains the state for clipboard event routing.
 type clipboardState struct {
-	receivers []event.Tag
+	receivers []clipboardReceiver
+}
+
+// clipboardReceiver is a handler waiting for the clipboard in one format.
+type clipboardReceiver struct {
+	tag event.Tag
+	typ string
 }
 
 type clipboardQueue struct {
-	// request avoid read clipboard every frame while waiting.
-	requested bool
-	mime      string
-	text      []byte
+	// requested avoids reading the clipboard every frame while waiting.
+	requested []string
+	// items are the formats written since the window last asked.
+	items []clipboard.Item
 }
 
-// WriteClipboard returns the most recent data to be copied
-// to the clipboard, if any.
+// WriteClipboard returns the most recent text to be copied to the
+// clipboard, or the last format written when there is no text, if any.
 func (q *clipboardQueue) WriteClipboard() (mime string, content []byte, ok bool) {
-	if q.text == nil {
+	items := q.WriteClipboardItems()
+	if len(items) == 0 {
 		return "", nil, false
 	}
-	content = q.text
-	q.text = nil
-	return q.mime, content, true
+	for _, it := range items {
+		if clipboard.Kind(it.Type) == clipboard.Text {
+			return it.Type, it.Data, true
+		}
+	}
+	last := items[len(items)-1]
+	return last.Type, last.Data, true
+}
+
+// WriteClipboardItems returns every format to be copied to the clipboard
+// as one entry, if any.
+func (q *clipboardQueue) WriteClipboardItems() []clipboard.Item {
+	items := q.items
+	q.items = nil
+	return items
 }
 
 // ClipboardRequested reports if any new handler is waiting
 // to read the clipboard.
 func (q *clipboardQueue) ClipboardRequested(state clipboardState) bool {
-	req := len(state.receivers) > 0 && q.requested
-	q.requested = false
-	return req
+	return len(q.ClipboardReads(state)) > 0
+}
+
+// ClipboardReads returns the formats handlers have started waiting for
+// since the last call.
+func (q *clipboardQueue) ClipboardReads(state clipboardState) []string {
+	reads := q.requested
+	q.requested = nil
+	if len(state.receivers) == 0 {
+		return nil
+	}
+	return reads
 }
 
 func (q *clipboardQueue) Push(state clipboardState, e event.Event) (clipboardState, []taggedEvent) {
 	var evts []taggedEvent
-	for _, r := range state.receivers {
-		evts = append(evts, taggedEvent{tag: r, event: e})
+	typ := clipboard.Text
+	if de, ok := e.(transfer.DataEvent); ok {
+		typ = clipboard.Kind(de.Type)
 	}
-	state.receivers = nil
+	var rest []clipboardReceiver
+	for _, r := range state.receivers {
+		if r.typ != typ {
+			rest = append(rest, r)
+			continue
+		}
+		evts = append(evts, taggedEvent{tag: r.tag, event: e})
+	}
+	state.receivers = rest
 	return state, evts
 }
 
@@ -56,16 +94,28 @@ func (q *clipboardQueue) ProcessWriteClipboard(req clipboard.WriteCmd) {
 	if err != nil {
 		return
 	}
-	q.mime = req.Type
-	q.text = content
+	if content == nil {
+		content = []byte{}
+	}
+	typ := clipboard.Kind(req.Type)
+	for i, it := range q.items {
+		if clipboard.Kind(it.Type) == typ {
+			q.items[i] = clipboard.Item{Type: req.Type, Data: content}
+			return
+		}
+	}
+	q.items = append(q.items, clipboard.Item{Type: req.Type, Data: content})
 }
 
-func (q *clipboardQueue) ProcessReadClipboard(state clipboardState, tag event.Tag) clipboardState {
-	if slices.Contains(state.receivers, tag) {
+func (q *clipboardQueue) ProcessReadClipboard(state clipboardState, cmd clipboard.ReadCmd) clipboardState {
+	r := clipboardReceiver{tag: cmd.Tag, typ: clipboard.Kind(cmd.Type)}
+	if slices.Contains(state.receivers, r) {
 		return state
 	}
 	n := len(state.receivers)
-	state.receivers = append(state.receivers[:n:n], tag)
-	q.requested = true
+	state.receivers = append(state.receivers[:n:n], r)
+	if !slices.Contains(q.requested, r.typ) {
+		q.requested = append(q.requested, r.typ)
+	}
 	return state
 }
