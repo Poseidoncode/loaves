@@ -406,8 +406,7 @@ func (r *renderer) stencilCovers(pathCache *opCache, ops []*pathOp) {
 					pg.clear = false
 				}
 				r.ctx.BeginRenderPass(pg.fbo.tex, d)
-				r.ctx.BindPipeline(r.pather.stenciler.pipeline.pipeline.pipeline)
-				r.ctx.BindIndexBuffer(r.pather.stenciler.indexBuf)
+				r.pather.stenciler.beginPass()
 			}
 			v, _ := pathCache.get(p.pathKey)
 			r.pather.stencilPath(p.clip, p.off, p.place.Pos, v.data)
@@ -424,8 +423,7 @@ func (r *renderer) stencilCovers(pathCache *opCache, ops []*pathOp) {
 			}
 			// The texture may hold an earlier path: clear it.
 			r.ctx.BeginRenderPass(c.large[i].fbo.tex, driver.LoadDesc{Action: driver.LoadActionClear})
-			r.ctx.BindPipeline(r.pather.stenciler.pipeline.pipeline.pipeline)
-			r.ctx.BindIndexBuffer(r.pather.stenciler.indexBuf)
+			r.pather.stenciler.beginPass()
 			v, _ := pathCache.get(p.pathKey)
 			r.pather.stencilPath(p.clip, p.off, p.place.Pos, v.data)
 			r.ctx.EndRenderPass()

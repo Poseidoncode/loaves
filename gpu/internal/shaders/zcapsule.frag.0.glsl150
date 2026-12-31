@@ -1,0 +1,43 @@
+#version 150
+
+in vec2 vSeg;
+in vec2 vPos;
+in float vHalfWidth;
+in vec2 vStartN;
+in vec2 vEndN;
+out vec4 fragCover;
+
+void main()
+{
+    float l2 = dot(vSeg, vSeg);
+    float _20;
+    if (l2 > 0.0)
+    {
+        _20 = clamp(dot(vPos, vSeg) / l2, 0.0, 1.0);
+    }
+    else
+    {
+        _20 = 0.0;
+    }
+    float t = _20;
+    float d = length(vPos - (vSeg * t));
+    float in0 = max(d - 0.5, -vHalfWidth);
+    float in1 = min(d + 0.5, vHalfWidth);
+    float c = clamp(in1 - in0, 0.0, 1.0);
+    bool _63 = dot(vPos, vStartN) < 0.0;
+    bool _74;
+    if (!_63)
+    {
+        _74 = dot(vPos - vSeg, vEndN) > 0.0;
+    }
+    else
+    {
+        _74 = _63;
+    }
+    if (_74)
+    {
+        c = 0.0;
+    }
+    fragCover.x = c;
+}
+

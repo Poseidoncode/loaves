@@ -68,7 +68,12 @@ type stenciler struct {
 		pipeline *pipeline
 		uniforms *stencilUniforms
 	}
-	ipipeline struct {
+	// capsule draws strokes of lines; nil if the device can't.
+	capsule         *pipeline
+	capsuleUniforms *stencilUniforms
+	// capsuleBound is whether capsule is the pipeline bound.
+	capsuleBound bool
+	ipipeline    struct {
 		pipeline *pipeline
 		uniforms *intersectUniforms
 	}
@@ -132,6 +137,8 @@ type pathData struct {
 	offset int
 	// shared is set when data holds the vertices of several paths.
 	shared *sharedBuffer
+	// capsule is set when the vertices are capsules.
+	capsule bool
 }
 
 // sharedBuffer is a vertex buffer that holds the small paths built in
@@ -290,6 +297,7 @@ func newStenciler(ctx driver.Device) *stenciler {
 	if err != nil {
 		panic(err)
 	}
+	st.capsule, st.capsuleUniforms = newCapsulePipeline(ctx)
 	return st
 }
 
@@ -347,6 +355,9 @@ func (s *stenciler) release() {
 	s.covers.release()
 	s.pipeline.pipeline.Release()
 	s.ipipeline.pipeline.Release()
+	if s.capsule != nil {
+		s.capsule.Release()
+	}
 	s.indexBuf.Release()
 }
 
@@ -371,6 +382,7 @@ func buildPath(ctx driver.Device, p []byte) pathData {
 	return pathData{
 		ncurves: len(p) / vertStride,
 		data:    buf,
+		capsule: isCapsules(p),
 	}
 }
 
@@ -390,6 +402,7 @@ func buildPaths(ctx driver.Device, verts []byte, ends []int, out []pathData) []p
 			data:    buf,
 			offset:  start,
 			shared:  sb,
+			capsule: isCapsules(verts[start:end]),
 		})
 		start = end
 	}
@@ -433,15 +446,34 @@ func (s *stenciler) begin(sizes []image.Point) {
 	s.fbos.resize(s.ctx, driver.TextureFormatFloat, sizes)
 }
 
+// beginPass binds what stencilPath needs, in a render pass just begun.
+func (s *stenciler) beginPass() {
+	s.ctx.BindPipeline(s.pipeline.pipeline.pipeline)
+	s.ctx.BindIndexBuffer(s.indexBuf)
+	s.capsuleBound = false
+}
+
 func (s *stenciler) stencilPath(bounds image.Rectangle, offset f32.Point, uv image.Point, data pathData) {
+	pipe := s.pipeline.pipeline
+	if data.capsule {
+		pipe = s.capsule
+	}
+	if data.capsule != s.capsuleBound {
+		s.ctx.BindPipeline(pipe.pipeline)
+		s.capsuleBound = data.capsule
+	}
 	s.ctx.Viewport(uv.X, uv.Y, bounds.Dx(), bounds.Dy())
 	// Transform UI coordinates to OpenGL coordinates.
 	texSize := f32.Point{X: float32(bounds.Dx()), Y: float32(bounds.Dy())}
 	scale := f32.Point{X: 2 / texSize.X, Y: 2 / texSize.Y}
 	orig := f32.Point{X: -1 - float32(bounds.Min.X)*2/texSize.X, Y: -1 - float32(bounds.Min.Y)*2/texSize.Y}
-	s.pipeline.uniforms.transform = [4]float32{scale.X, scale.Y, orig.X, orig.Y}
-	s.pipeline.uniforms.pathOffset = [2]float32{offset.X, offset.Y}
-	s.pipeline.pipeline.UploadUniforms(s.ctx)
+	u := s.pipeline.uniforms
+	if data.capsule {
+		u = s.capsuleUniforms
+	}
+	u.transform = [4]float32{scale.X, scale.Y, orig.X, orig.Y}
+	u.pathOffset = [2]float32{offset.X, offset.Y}
+	pipe.UploadUniforms(s.ctx)
 	// Draw in batches that fit in uint16 indices.
 	start := 0
 	nquads := data.ncurves / 4

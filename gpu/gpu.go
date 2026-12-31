@@ -96,7 +96,11 @@ type drawOps struct {
 	vertMemo    vertMemo
 	// cpuVerts makes every path op carry its vertices, for drawing
 	// with the CPU.
-	cpuVerts   bool
+	cpuVerts bool
+	// capsules draws strokes made of lines as capsules.
+	capsules bool
+	// capSegs is scratch space for building capsules.
+	capSegs    [][2]f32.Point
 	viewport   image.Point
 	clear      bool
 	clearColor f32color.RGBA
@@ -410,6 +414,7 @@ func newGPU(ctx driver.Device) *gpu {
 	g.ctx = ctx
 	g.drawOps.pathCache = newOpCache()
 	g.renderer = newRenderer(ctx)
+	g.drawOps.capsules = g.renderer.pather.stenciler.capsule != nil
 	return g
 }
 
@@ -833,8 +838,7 @@ func (r *renderer) stencilClips(pathCache *opCache, ops []*pathOp) {
 			fbo = p.place.Idx
 			f := r.pather.stenciler.cover(fbo)
 			r.ctx.BeginRenderPass(f.tex, driver.LoadDesc{Action: driver.LoadActionClear})
-			r.ctx.BindPipeline(r.pather.stenciler.pipeline.pipeline.pipeline)
-			r.ctx.BindIndexBuffer(r.pather.stenciler.indexBuf)
+			r.pather.stenciler.beginPass()
 		}
 		v, _ := pathCache.get(p.pathKey)
 		r.pather.stencilPath(p.clip, p.off, p.place.Pos, v.data)
@@ -1726,6 +1730,12 @@ func (d *drawOps) buildVerts(pathData []byte, tr f32.Affine2D, outline bool, str
 	startLength := len(d.vertCache)
 
 	switch {
+	case strWidth > 0 && d.capsules && capsulePath(pathData):
+		if s, ok := capsuleScale(tr); ok {
+			d.buildCapsules(pathData, tr, 0.5*strWidth*s)
+			return d.vertCache[startLength:], d.qs.bounds
+		}
+		fallthrough
 	case strWidth > 0:
 		// Stroke path.
 		ss := stroke.StrokeStyle{

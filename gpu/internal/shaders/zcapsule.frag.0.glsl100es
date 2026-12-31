@@ -1,0 +1,44 @@
+#version 100
+precision highp float;
+precision highp int;
+
+varying highp vec2 vSeg;
+varying highp vec2 vPos;
+varying highp float vHalfWidth;
+varying highp vec2 vStartN;
+varying highp vec2 vEndN;
+
+void main()
+{
+    highp float l2 = dot(vSeg, vSeg);
+    highp float _20;
+    if (l2 > 0.0)
+    {
+        _20 = clamp(dot(vPos, vSeg) / l2, 0.0, 1.0);
+    }
+    else
+    {
+        _20 = 0.0;
+    }
+    highp float t = _20;
+    highp float d = length(vPos - (vSeg * t));
+    highp float in0 = max(d - 0.5, -vHalfWidth);
+    highp float in1 = min(d + 0.5, vHalfWidth);
+    highp float c = clamp(in1 - in0, 0.0, 1.0);
+    bool _63 = dot(vPos, vStartN) < 0.0;
+    bool _74;
+    if (!_63)
+    {
+        _74 = dot(vPos - vSeg, vEndN) > 0.0;
+    }
+    else
+    {
+        _74 = _63;
+    }
+    if (_74)
+    {
+        c = 0.0;
+    }
+    gl_FragData[0].x = c;
+}
+

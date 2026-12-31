@@ -1,0 +1,102 @@
+#version 150
+
+struct m3x2
+{
+    vec3 r0;
+    vec3 r1;
+};
+
+struct Block
+{
+    vec4 transform;
+    vec2 pathOffset;
+};
+
+uniform Block _block;
+
+in vec2 from;
+in vec2 to;
+in float corner;
+in float halfWidth;
+out vec2 vPos;
+out vec2 vSeg;
+out float vHalfWidth;
+out vec2 vStartN;
+in vec2 clip;
+out vec2 vEndN;
+
+vec3 transform3x2(m3x2 t, vec3 v)
+{
+    return vec3(dot(t.r0, v), dot(t.r1, v), dot(vec3(0.0, 0.0, 1.0), v));
+}
+
+void main()
+{
+    vec2 from_1 = from + _block.pathOffset;
+    vec2 to_1 = to + _block.pathOffset;
+    vec2 seg = to_1 - from_1;
+    float len = length(seg);
+    vec2 _67;
+    if (len > 0.0)
+    {
+        _67 = seg / vec2(len);
+    }
+    else
+    {
+        _67 = vec2(1.0, 0.0);
+    }
+    vec2 dir = _67;
+    vec2 norm = vec2(-dir.y, dir.x);
+    float c = corner - 1.0;
+    float _96;
+    if (c >= 1.5)
+    {
+        _96 = c - 2.0;
+    }
+    else
+    {
+        _96 = c;
+    }
+    float along = _96;
+    float side = (c >= 1.5) ? 1.0 : (-1.0);
+    float ext = halfWidth + 1.0;
+    vec2 _118;
+    if (along >= 0.5)
+    {
+        _118 = to_1 + (dir * ext);
+    }
+    else
+    {
+        _118 = from_1 - (dir * ext);
+    }
+    vec2 pos = _118;
+    pos += (norm * (side * ext));
+    vPos = pos - from_1;
+    vSeg = seg;
+    vHalfWidth = halfWidth;
+    vec2 _156;
+    if (clip.x > 4.0)
+    {
+        _156 = vec2(0.0);
+    }
+    else
+    {
+        _156 = vec2(cos(clip.x), sin(clip.x));
+    }
+    vStartN = _156;
+    vec2 _173;
+    if (clip.y > 4.0)
+    {
+        _173 = vec2(0.0);
+    }
+    else
+    {
+        _173 = vec2(cos(clip.y), sin(clip.y));
+    }
+    vEndN = _173;
+    pos = (pos * _block.transform.xy) + _block.transform.zw;
+    m3x2 param = m3x2(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    vec3 param_1 = vec3(pos, 0.0);
+    gl_Position = vec4(transform3x2(param, param_1), 1.0);
+}
+
