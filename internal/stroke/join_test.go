@@ -5,6 +5,7 @@ package stroke
 import (
 	"encoding/binary"
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/Poseidoncode/loaves/internal/f32"
@@ -107,4 +108,67 @@ func BenchmarkStrokePolyline(b *testing.B) {
 	for b.Loop() {
 		s.Stroke(StrokeStyle{Width: 3}, path)
 	}
+}
+
+// TestLineFastPath checks that straight segments offset without the
+// curve flattening give the same outline as with it.
+func TestLineFastPath(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	for c := range 200 {
+		var path []byte
+		contour := uint32(1)
+		prev := f32.Pt(rng.Float32()*800, rng.Float32()*400)
+		n := 2 + rng.IntN(300)
+		for i := range n {
+			var p f32.Point
+			switch rng.IntN(10) {
+			case 0: // a sharp turn
+				p = prev.Add(f32.Pt(rng.Float32()*40-20, rng.Float32()*40-20))
+			case 1: // a new contour
+				contour++
+				prev = f32.Pt(rng.Float32()*800, rng.Float32()*400)
+				p = prev.Add(f32.Pt(1, 1))
+			default: // a chart's next point
+				p = prev.Add(f32.Pt(1+rng.Float32()*2, rng.Float32()*10-5))
+			}
+			if i == n-1 && c%5 == 0 {
+				p = f32.Pt(0, 0) // sometimes close back on a distant point
+			}
+			path = appendLine(path, contour, prev, p)
+			prev = p
+		}
+		if c%7 == 0 {
+			// A curve among the lines.
+			var buf [scene.CommandSize + 4]byte
+			binary.LittleEndian.PutUint32(buf[:], contour)
+			ops.EncodeCommand(buf[4:], scene.Quad(prev, prev.Add(f32.Pt(10, 30)), prev.Add(f32.Pt(20, 0))))
+			path = append(path, buf[:]...)
+		}
+		for _, w := range []float32{1, 3, 12} {
+			var fast, slow Stroker
+			got := append(StrokeQuads(nil), fast.Stroke(StrokeStyle{Width: w}, path)...)
+			lineFastPath = false
+			want := slow.Stroke(StrokeStyle{Width: w}, path)
+			lineFastPath = true
+			if len(got) != len(want) {
+				t.Fatalf("case %d width %v: %d quads, want %d", c, w, len(got), len(want))
+			}
+			for i := range got {
+				if !sameBits(got[i], want[i]) {
+					t.Fatalf("case %d width %v quad %d: %v, want %v", c, w, i, got[i], want[i])
+				}
+			}
+		}
+	}
+}
+
+func sameBits(a, b StrokeQuad) bool {
+	pa := [3]f32.Point{a.Quad.From, a.Quad.Ctrl, a.Quad.To}
+	pb := [3]f32.Point{b.Quad.From, b.Quad.Ctrl, b.Quad.To}
+	for i := range pa {
+		if math.Float32bits(pa[i].X) != math.Float32bits(pb[i].X) || math.Float32bits(pa[i].Y) != math.Float32bits(pb[i].Y) {
+			return false
+		}
+	}
+	return a.Contour == b.Contour
 }

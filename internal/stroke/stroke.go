@@ -51,6 +51,10 @@ type StrokeStyle struct {
 // and speed.
 const strokeTolerance = 0.01
 
+// lineFastPath offsets straight segments without flattening them as
+// curves. Tests turn it off to compare with the general way.
+var lineFastPath = true
+
 type QuadSegment struct {
 	From, Ctrl, To f32.Point
 }
@@ -63,8 +67,10 @@ type StrokeQuad struct {
 type strokeState struct {
 	p0, p1 f32.Point // p0 is the start point, p1 the end point.
 	n0, n1 f32.Point // n0 is the normal vector at the start point, n1 at the end point.
-	r0, r1 float32   // r0 is the curvature at the start point, r1 at the end point.
 	ctl    f32.Point // ctl is the control point of the quadratic Bézier segment.
+	// line is set for a straight segment, whose control point is the
+	// midpoint of its ends, as decodeToStrokeQuads makes for lines.
+	line bool
 }
 
 type StrokeQuads []StrokeQuad
@@ -165,30 +171,29 @@ func (s *Stroker) offset(qs StrokeQuads, hw float32, stroke StrokeStyle) (closed
 	for i := range qs {
 		q := qs[i].Quad
 
-		var (
-			n0 = strokePathNorm(q.From, q.Ctrl, q.To, 0, hw)
-			n1 = strokePathNorm(q.From, q.Ctrl, q.To, 1, hw)
-			r0 = strokePathCurv(q.From, q.Ctrl, q.To, 0)
-			r1 = strokePathCurv(q.From, q.Ctrl, q.To, 1)
-		)
 		states = append(states, strokeState{
-			p0:  q.From,
-			p1:  q.To,
-			n0:  n0,
-			n1:  n1,
-			r0:  r0,
-			r1:  r1,
-			ctl: q.Ctrl,
+			p0:   q.From,
+			p1:   q.To,
+			n0:   strokePathNorm(q.From, q.Ctrl, q.To, 0, hw),
+			n1:   strokePathNorm(q.From, q.Ctrl, q.To, 1, hw),
+			ctl:  q.Ctrl,
+			line: lineFastPath && q.Ctrl == q.From.Add(q.To).Mul(.5) && q.From != q.To,
 		})
 	}
 	s.states = states
 
 	rhs, lhs := s.rhs[:0], s.lhs[:0]
 	for i, state := range states {
-		s.seg = flattenQuadBezier(s.seg[:0], state.p0, state.ctl, state.p1, +hw, strokeTolerance)
-		rhs = rhs.append(s.seg)
-		s.seg = flattenQuadBezier(s.seg[:0], state.p0, state.ctl, state.p1, -hw, strokeTolerance)
-		lhs = lhs.append(s.seg)
+		if state.line {
+			// The offset of a line is the line moved by its normal.
+			rhs = rhs.appendLine(state.p0.Add(state.n0), state.p1.Add(state.n1))
+			lhs = lhs.appendLine(state.p0.Sub(state.n0), state.p1.Sub(state.n1))
+		} else {
+			s.seg = flattenQuadBezier(s.seg[:0], state.p0, state.ctl, state.p1, +hw, strokeTolerance)
+			rhs = rhs.append(s.seg)
+			s.seg = flattenQuadBezier(s.seg[:0], state.p0, state.ctl, state.p1, -hw, strokeTolerance)
+			lhs = lhs.append(s.seg)
+		}
 
 		// join the current and next segments
 		if hasNext := i+1 < len(states); hasNext || closed {
@@ -200,7 +205,7 @@ func (s *Stroker) offset(qs StrokeQuads, hw float32, stroke StrokeStyle) (closed
 				next = states[0]
 			}
 			if state.n1 != next.n0 {
-				strokePathRoundJoin(&rhs, &lhs, hw, state.p1, state.n1, next.n0, state.r1, next.r0)
+				strokePathRoundJoin(&rhs, &lhs, hw, state.p1, state.n1, next.n0)
 			}
 		}
 	}
@@ -293,6 +298,17 @@ func (qs StrokeQuads) append(ps StrokeQuads) StrokeQuads {
 	return append(qs, ps...)
 }
 
+// appendLine is like append of the one line from p0 to p1, without
+// making a slice of it.
+func (qs StrokeQuads) appendLine(p0, p1 f32.Point) StrokeQuads {
+	if len(qs) > 0 {
+		if end := qs[len(qs)-1].Quad.To; end != p0 && lenPt(end.Sub(p0)) < strokeTolerance {
+			qs = append(qs, StrokeQuad{Quad: QuadSegment{From: end, Ctrl: end.Add(p0).Mul(0.5), To: p0}})
+		}
+	}
+	return append(qs, StrokeQuad{Quad: QuadSegment{From: p0, Ctrl: p0.Add(p1).Mul(0.5), To: p1}})
+}
+
 func (q QuadSegment) Transform(t f32.Affine2D) QuadSegment {
 	q.From = t.Transform(q.From)
 	q.Ctrl = t.Transform(q.Ctrl)
@@ -364,26 +380,6 @@ func angleBetween(n0, n1 f32.Point) float64 {
 	return math.Remainder(angle, 2*math.Pi)
 }
 
-// strokePathCurv returns the curvature at t, along the quadratic Bézier
-// curve defined by the triplet (beg, ctl, end).
-func strokePathCurv(beg, ctl, end f32.Point, t float32) float32 {
-	var (
-		d1p = quadBezierD1(beg, ctl, end, t)
-		d2p = quadBezierD2(beg, ctl, end, t)
-
-		// Negative when bending right, ie: the curve is CW at this point.
-		a = float64(perpDot(d1p, d2p))
-	)
-
-	// We check early that the segment isn't too line-like and
-	// save a costly call to math.Pow that will be discarded by dividing
-	// with a too small 'a'.
-	if math.Abs(a) < 1e-10 {
-		return float32(math.NaN())
-	}
-	return float32(math.Pow(float64(d1p.X*d1p.X+d1p.Y*d1p.Y), 1.5) / a)
-}
-
 // quadBezierSample returns the point on the Bézier curve at t.
 //
 //	B(t) = (1-t)^2 P0 + 2(1-t)t P1 + t^2 P2
@@ -397,24 +393,6 @@ func quadBezierSample(p0, p1, p2 f32.Point, t float32) f32.Point {
 	o = o.Add(p1.Mul(c1))
 	o = o.Add(p2.Mul(c2))
 	return o
-}
-
-// quadBezierD1 returns the first derivative of the Bézier curve with respect to t.
-//
-//	B'(t) = 2(1-t)(P1 - P0) + 2t(P2 - P1)
-func quadBezierD1(p0, p1, p2 f32.Point, t float32) f32.Point {
-	p10 := p1.Sub(p0).Mul(2 * (1 - t))
-	p21 := p2.Sub(p1).Mul(2 * t)
-
-	return p10.Add(p21)
-}
-
-// quadBezierD2 returns the second derivative of the Bézier curve with respect to t:
-//
-//	B''(t) = 2(P2 - 2P1 + P0)
-func quadBezierD2(p0, p1, p2 f32.Point, t float32) f32.Point {
-	p := p2.Sub(p1.Mul(2)).Add(p0)
-	return p.Mul(2)
 }
 
 // flattenQuadBezier splits a Bézier quadratic curve into linear sub-segments,
@@ -491,7 +469,7 @@ func quadBezierSplit(p0, p1, p2 f32.Point, t float32) (f32.Point, f32.Point, f32
 }
 
 // strokePathRoundJoin joins the two paths rhs and lhs, creating an arc.
-func strokePathRoundJoin(rhs, lhs *StrokeQuads, hw float32, pivot, n0, n1 f32.Point, r0, r1 float32) {
+func strokePathRoundJoin(rhs, lhs *StrokeQuads, hw float32, pivot, n0, n1 f32.Point) {
 	rp := pivot.Add(n1)
 	lp := pivot.Sub(n1)
 	if !joinNeedsArc(hw, n0, n1) {
