@@ -19,6 +19,7 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -67,18 +68,23 @@ jobs:
     # The first run of the fork's tests on Windows itself, not only a
     # cross-compile.
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version: stable
       - name: Vet
-        run: go vet -composites=false ./...
+        # Windows hands over pointers as integers, in lParam or as the
+        # result of a call, and vet can't tell that from a misuse. The
+        # linux job checks unsafe.Pointer in all other code.
+        run: go vet -composites=false -unsafeptr=false ./...
       - name: Test
         run: go test ./...
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
@@ -97,6 +103,7 @@ jobs:
 
   cross:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -117,6 +124,7 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
@@ -139,6 +147,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
