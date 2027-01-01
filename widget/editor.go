@@ -1248,6 +1248,32 @@ func (e *Editor) Selection() (start, end int) {
 	return e.text.Selection()
 }
 
+// Hit returns the rune position closest to pt, a point relative to the
+// editor, as a press there would put the caret.
+func (e *Editor) Hit(pt image.Point) int {
+	e.initBuffer()
+	return e.text.hit(pt)
+}
+
+// CaretBounds returns where a caret before the rune at pos stands: a
+// rectangle of no width, as high as the line, relative to the editor. It
+// lies outside the editor when that place is scrolled out of view.
+func (e *Editor) CaretBounds(pos int) image.Rectangle {
+	e.initBuffer()
+	return e.text.caretBounds(pos)
+}
+
+// Cut writes the selection to the clipboard and deletes it, as the cut
+// shortcut does: the next Update reports a ChangeEvent. Nothing happens to
+// a masked editor, and a read only one only copies.
+func (e *Editor) Cut(gtx layout.Context) {
+	e.initBuffer()
+	if ev, ok := e.command(gtx, key.Event{Name: "X", Modifiers: key.ModShortcut}); ok {
+		e.pending = append(e.pending, ev)
+		gtx.Execute(op.InvalidateCmd{})
+	}
+}
+
 // SetCaret moves the caret to start, and sets the selection end to end. start
 // and end are in runes, and represent offsets into the editor text.
 func (e *Editor) SetCaret(start, end int) {

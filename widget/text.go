@@ -452,6 +452,28 @@ func (e *textView) scrollAbs(x, y int) {
 	}
 }
 
+// hit returns the rune position closest to pt, a point of the viewport,
+// that is aligned to a grapheme cluster boundary.
+func (e *textView) hit(pt image.Point) int {
+	pos, atEndOfLine := e.closestToXYGraphemes(fixed.I(pt.X+e.scrollOff.X), pt.Y+e.scrollOff.Y)
+	if atEndOfLine && pos.runes > 0 {
+		return pos.runes - 1
+	}
+	return pos.runes
+}
+
+// caretBounds returns the line of no width that a caret before the r'th
+// rune stands on, in the viewport.
+func (e *textView) caretBounds(r int) image.Rectangle {
+	pos := e.closestToRune(r)
+	x := pos.x.Round() - e.scrollOff.X
+	y := pos.y - e.scrollOff.Y
+	return image.Rectangle{
+		Min: image.Pt(x, y-pos.ascent.Ceil()),
+		Max: image.Pt(x, y+pos.descent.Ceil()),
+	}
+}
+
 // MoveCoord moves the caret to the position closest to the provided
 // point that is aligned to a grapheme cluster boundary.
 func (e *textView) MoveCoord(pos image.Point) {

@@ -388,6 +388,20 @@ func (e *Selectable) command(gtx layout.Context, k key.Event) {
 	}
 }
 
+// Hit returns the rune position closest to pt, a point relative to the
+// text, as a press there would put the caret.
+func (l *Selectable) Hit(pt image.Point) int {
+	l.initialize()
+	return l.text.hit(pt)
+}
+
+// CaretBounds returns where a caret before the rune at pos stands, as
+// [Editor.CaretBounds] does.
+func (l *Selectable) CaretBounds(pos int) image.Rectangle {
+	l.initialize()
+	return l.text.caretBounds(pos)
+}
+
 // Regions returns visible regions covering the rune range [start,end).
 func (l *Selectable) Regions(start, end int, regions []Region) []Region {
 	l.initialize()
