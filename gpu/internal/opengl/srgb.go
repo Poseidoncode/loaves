@@ -151,10 +151,17 @@ void main() {
     vUV = uv;
 }
 `
+	// The gamma curve needs highp. Mesa's software renderer turns mediump
+	// math into calls of exp2f and powf from libm, and when the program
+	// hasn't loaded libm, as few Go programs have, it calls address 0.
 	blitFSrc = `
 #version 100
 
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 
 uniform sampler2D tex;
 varying vec2 vUV;
