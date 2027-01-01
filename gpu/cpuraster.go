@@ -374,6 +374,12 @@ func (s *coverStore) get(p *pathOp) *cpuCover {
 		return nil
 	}
 	b := p.bounds
+	// Too large for a path that is kept, and for the integers below if a
+	// transformation scales by far more than a screen.
+	const far = 1 << 24
+	if !(b.Min.X >= -far && b.Min.Y >= -far && b.Max.X <= far && b.Max.Y <= far) {
+		return nil
+	}
 	rect := image.Rect(
 		int(math.Floor(float64(b.Min.X)))-1, int(math.Floor(float64(b.Min.Y)))-1,
 		int(math.Ceil(float64(b.Max.X)))+1, int(math.Ceil(float64(b.Max.Y)))+1,

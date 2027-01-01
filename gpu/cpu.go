@@ -851,7 +851,9 @@ func newSampler(mips *mipCache, src *image.RGBA, filter byte, ut uvMapper) *samp
 		// level a hair above 0, as rounding gives an image drawn at its
 		// size, samples as level 0.
 		if lod := float32(math.Log2(float64(rho))); lod >= 1.0/256 {
-			s.lod = lod
+			// No image has more levels; an image shrunk to nothing
+			// would have infinitely many.
+			s.lod = min(lod, 32)
 			s.mips = mips.chain(src, s.lod)
 		}
 	}
@@ -1087,8 +1089,10 @@ func init() {
 	}
 }
 
+// encodeSRGB returns the sRGB byte of a linear value. What isn't a
+// number is 0.
 func encodeSRGB(v float32) uint8 {
-	if v <= 0 {
+	if !(v > 0) {
 		return 0
 	}
 	if v >= 1 {
@@ -1097,8 +1101,9 @@ func encodeSRGB(v float32) uint8 {
 	return linearToSRGB[int(v*65535+0.5)]
 }
 
+// encodeAlpha returns the byte of an alpha. What isn't a number is 0.
 func encodeAlpha(v float32) uint8 {
-	if v <= 0 {
+	if !(v > 0) {
 		return 0
 	}
 	if v >= 1 {
