@@ -50,6 +50,28 @@ var (
 	zcapsule_vert_0_metallibios string
 	//go:embed zcapsule.vert.0.metallibiossimulator
 	zcapsule_vert_0_metallibiossimulator string
+	Shader_stencil_vert                  = shader.Sources{
+		Name:   "stencil.vert",
+		Inputs: []shader.InputLocation{{Name: "corner", Location: 0, Semantic: "TEXCOORD", SemanticIndex: 0, Type: 0x0, Size: 1}, {Name: "maxy", Location: 1, Semantic: "TEXCOORD", SemanticIndex: 1, Type: 0x0, Size: 1}, {Name: "from", Location: 2, Semantic: "TEXCOORD", SemanticIndex: 2, Type: 0x0, Size: 2}, {Name: "ctrl", Location: 3, Semantic: "TEXCOORD", SemanticIndex: 3, Type: 0x0, Size: 2}, {Name: "to", Location: 4, Semantic: "TEXCOORD", SemanticIndex: 4, Type: 0x0, Size: 2}},
+		Uniforms: shader.UniformsReflection{
+			Locations: []shader.UniformLocation{{Name: "_block.transform", Type: 0x0, Size: 4, Offset: 0}, {Name: "_block.pathOffset", Type: 0x0, Size: 2, Offset: 16}},
+			Size:      24,
+		},
+	}
+	//go:embed zstencil.vert.0.spirv
+	zstencil_vert_0_spirv string
+	//go:embed zstencil.vert.0.glsl100es
+	zstencil_vert_0_glsl100es string
+	//go:embed zstencil.vert.0.glsl150
+	zstencil_vert_0_glsl150 string
+	//go:embed zstencil.vert.0.dxbc
+	zstencil_vert_0_dxbc string
+	//go:embed zstencil.vert.0.metallibmacos
+	zstencil_vert_0_metallibmacos string
+	//go:embed zstencil.vert.0.metallibios
+	zstencil_vert_0_metallibios string
+	//go:embed zstencil.vert.0.metallibiossimulator
+	zstencil_vert_0_metallibiossimulator string
 )
 
 func init() {
@@ -101,6 +123,28 @@ func init() {
 			Shader_capsule_vert.MetalLib = zcapsule_vert_0_metallibiossimulator
 		} else {
 			Shader_capsule_vert.MetalLib = zcapsule_vert_0_metallibios
+		}
+	}
+	if vulkan {
+		Shader_stencil_vert.SPIRV = zstencil_vert_0_spirv
+	}
+	if opengles {
+		Shader_stencil_vert.GLSL100ES = zstencil_vert_0_glsl100es
+	}
+	if opengl {
+		Shader_stencil_vert.GLSL150 = zstencil_vert_0_glsl150
+	}
+	if d3d11 {
+		Shader_stencil_vert.DXBC = zstencil_vert_0_dxbc
+	}
+	if runtime.GOOS == "darwin" {
+		Shader_stencil_vert.MetalLib = zstencil_vert_0_metallibmacos
+	}
+	if runtime.GOOS == "ios" {
+		if runtime.GOARCH == "amd64" {
+			Shader_stencil_vert.MetalLib = zstencil_vert_0_metallibiossimulator
+		} else {
+			Shader_stencil_vert.MetalLib = zstencil_vert_0_metallibios
 		}
 	}
 }

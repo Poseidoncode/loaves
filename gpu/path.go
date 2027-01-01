@@ -15,6 +15,7 @@ import (
 	"gioui.org/shader/gio"
 
 	"github.com/Poseidoncode/loaves/gpu/internal/driver"
+	"github.com/Poseidoncode/loaves/gpu/internal/shaders"
 	"github.com/Poseidoncode/loaves/internal/byteslice"
 	"github.com/Poseidoncode/loaves/internal/f32"
 	"github.com/Poseidoncode/loaves/internal/f32color"
@@ -251,7 +252,7 @@ func newStenciler(ctx driver.Device) *stenciler {
 		ctx:      ctx,
 		indexBuf: indexBuf,
 	}
-	vsh, fsh, err := newShaders(ctx, gio.Shader_stencil_vert, gio.Shader_stencil_frag)
+	vsh, fsh, err := newShaders(ctx, shaders.Shader_stencil_vert, gio.Shader_stencil_frag)
 	if err != nil {
 		panic(err)
 	}
