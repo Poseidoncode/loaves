@@ -699,7 +699,10 @@ func (w *Window) processEvent(e event.Event) bool {
 		if q := w.timer.quit; q != nil {
 			q <- struct{}{}
 			<-q
+			w.timer.quit, w.timer.update = nil, nil
 		}
+		// There is nothing left to draw a pending frame with.
+		w.coalesced.frame, w.coalesced.framePending = nil, false
 		w.coalesced.destroy = &e2
 	case *ClosingEvent:
 		w.coalesced.closing = e2
@@ -780,6 +783,11 @@ func (w *Window) processEvent(e event.Event) bool {
 // and shown the first time Event is called.
 func (w *Window) Event() event.Event {
 	if w.driver == nil {
+		// A destroyed window has no driver either: what it left behind
+		// is delivered before another window opens.
+		if e, ok := w.nextEvent(); ok {
+			return e
+		}
 		w.init()
 	}
 	if w.driver == nil {
