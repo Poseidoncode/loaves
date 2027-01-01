@@ -242,8 +242,6 @@ var gradients = []Gradient{
 }
 
 func TestLinearGradient(t *testing.T) {
-	t.Skip("linear gradients don't support transformations")
-
 	const gradienth = 8
 	// 0.5 offset from ends to ensure that the center of the pixel
 	// aligns with gradient from and to colors.

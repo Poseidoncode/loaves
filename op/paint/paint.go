@@ -45,6 +45,10 @@ type ColorOp struct {
 
 // LinearGradientOp sets the brush to a gradient starting at stop1 with color1 and
 // ending at stop2 with color2.
+//
+// The stops are in the coordinates of the [PaintOp] that uses the brush: a
+// transformation in force there scales, turns or shears the gradient along with
+// the clip area.
 type LinearGradientOp struct {
 	Stop1  f32.Point
 	Color1 color.NRGBA

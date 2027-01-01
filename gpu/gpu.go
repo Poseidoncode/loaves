@@ -1341,21 +1341,26 @@ loop:
 			if !finite(state.t) {
 				continue
 			}
-			// Transform (if needed) the painting rectangle and if so generate a clip path,
-			// for those cases also compute a partialTrans that maps texture coordinates between
-			// the new bounding rectangle and the transformed original paint rectangle.
 			t, off := transformOffset(state.t)
-			// Fill the clip area, unless the material is a (bounded) image.
-			// TODO: Find a tighter bound.
-			inf := float32(1e6)
-			dst := f32.Rect(-inf, -inf, inf, inf)
-			var sz image.Point
+			cl := viewport
+			// The rest is for images. Colors and gradients have no bounds, and
+			// fill the clip area whatever the transformation.
+			var (
+				clipData     []byte
+				bnd          f32.Rectangle
+				partialTrans f32.Affine2D
+				sz           image.Point
+			)
 			if state.matType == materialTexture {
+				// Transform (if needed) the image's rectangle and if so generate a clip path,
+				// for those cases also compute a partialTrans that maps texture coordinates between
+				// the new bounding rectangle and the transformed original rectangle.
 				sz = state.image.src.Rect.Size()
-				dst = f32.Rectangle{Max: layout.FPt(sz)}
+				clipData, bnd, partialTrans = d.boundsForTransformedRect(f32.Rectangle{Max: layout.FPt(sz)}, t)
+				cl = viewport.Intersect(bnd.Add(off))
+			} else if flat(t) {
+				continue
 			}
-			clipData, bnd, partialTrans := d.boundsForTransformedRect(dst, t)
-			cl := viewport.Intersect(bnd.Add(off))
 			if state.cpath != nil {
 				cl = state.cpath.intersect.Intersect(cl)
 			}
@@ -1364,7 +1369,7 @@ loop:
 			}
 
 			if clipData != nil {
-				// The paint operation is sheared or rotated, add a clip path representing
+				// The image is scaled, sheared or rotated, add a clip path representing
 				// this transformed rectangle.
 				k := opKey{Key: encOp.Key, size: sz}
 				k = k.SetTransform(t)
@@ -1374,7 +1379,7 @@ loop:
 			}
 
 			bounds := cl.Round()
-			mat := state.materialFor(bnd, off, partialTrans, bounds)
+			mat := state.materialFor(bnd, t, off, partialTrans, bounds)
 
 			rect := state.cpath == nil || state.cpath.rect
 			if bounds.Min == (image.Point{}) && bounds.Max == d.viewport && rect && mat.opaque && (mat.material == materialColor) && len(d.opacityStack) == 0 {
@@ -1429,7 +1434,10 @@ func expandPathOp(p *pathOp, clip image.Rectangle) {
 	}
 }
 
-func (d *drawState) materialFor(rect f32.Rectangle, off f32.Point, partTrans f32.Affine2D, clip image.Rectangle) material {
+// materialFor returns the material that fills clip under the
+// transformation t followed by off. rect and partTrans are what
+// boundsForTransformedRect returned for an image's rectangle.
+func (d *drawState) materialFor(rect f32.Rectangle, t f32.Affine2D, off f32.Point, partTrans f32.Affine2D, clip image.Rectangle) material {
 	m := material{
 		opacity: 1.,
 		uvTrans: f32.AffineId(),
@@ -1446,7 +1454,7 @@ func (d *drawState) materialFor(rect f32.Rectangle, off f32.Point, partTrans f32
 		m.color2 = f32color.LinearFromSRGB(d.color2)
 		m.opaque = m.color1.A == 1.0 && m.color2.A == 1.0
 
-		m.uvTrans = partTrans.Mul(gradientSpaceTransform(clip, off, d.stop1, d.stop2))
+		m.uvTrans = gradientSpaceTransform(clip, t, off, d.stop1, d.stop2)
 	case materialTexture:
 		m.material = materialTexture
 		dr := rect.Add(off).Round()
@@ -1643,20 +1651,25 @@ func texSpaceTransform(r f32.Rectangle, bounds image.Point) (f32.Point, f32.Poin
 	return scale, offset
 }
 
-// gradientSpaceTransform transforms stop1 and stop2 to [(0,0), (1,1)].
-func gradientSpaceTransform(clip image.Rectangle, off f32.Point, stop1, stop2 f32.Point) f32.Affine2D {
+// gradientSpaceTransform returns the transformation from the unit square
+// of clip to the space of a gradient, where stop1 is at (0, 0) and stop2
+// at (1, 0). The stops are drawn under the transformation t followed by
+// off.
+func gradientSpaceTransform(clip image.Rectangle, t f32.Affine2D, off f32.Point, stop1, stop2 f32.Point) f32.Affine2D {
 	d := stop2.Sub(stop1)
 	l := float32(math.Sqrt(float64(d.X*d.X + d.Y*d.Y)))
 	a := float32(math.Atan2(float64(-d.Y), float64(d.X)))
 
 	// TODO: optimize
 	zp := f32.Point{}
-	return f32.AffineId().
-		Scale(zp, layout.FPt(clip.Size())).            // scale to pixel space
-		Offset(zp.Sub(off).Add(layout.FPt(clip.Min))). // offset to clip space
-		Offset(zp.Sub(stop1)).                         // offset to first stop point
-		Rotate(zp, a).                                 // rotate to align gradient
-		Scale(zp, f32.Pt(1/l, 1/l))                    // scale gradient to right size
+	pixels := f32.AffineId().
+		Scale(zp, layout.FPt(clip.Size())).           // scale to pixel space
+		Offset(zp.Sub(off).Add(layout.FPt(clip.Min))) // offset to clip space
+	stops := t.Invert().Mul(pixels) // undo t, to where the stops are
+	return stops.
+		Offset(zp.Sub(stop1)).      // offset to first stop point
+		Rotate(zp, a).              // rotate to align gradient
+		Scale(zp, f32.Pt(1/l, 1/l)) // scale gradient to right size
 }
 
 // clipSpaceTransform returns the scale and offset that transforms the given
@@ -1867,6 +1880,13 @@ func finite(t f32.Affine2D) bool {
 	sx, hx, ox, hy, sy, oy := t.Elems()
 	// The difference is NaN for both NaN and infinities.
 	return sx-sx == 0 && hx-hx == 0 && ox-ox == 0 && hy-hy == 0 && sy-sy == 0 && oy-oy == 0
+}
+
+// flat reports whether t squeezes the plane into a line or a point, where
+// nothing is left to fill.
+func flat(t f32.Affine2D) bool {
+	sx, hx, _, hy, sy, _ := t.Elems()
+	return sx*sy == hx*hy
 }
 
 // transformOffset a transform into two parts, one which is pure integer offset
