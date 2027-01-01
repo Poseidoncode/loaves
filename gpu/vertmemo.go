@@ -82,6 +82,11 @@ func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool,
 		return e.verts, e.bounds, e.hash, true
 	}
 	verts, bounds := d.buildVerts(pathData, tr, outline, strWidth)
+	if isCapsules(verts) {
+		// Capsules are encoded, not built: copying them into the memo
+		// costs as much as encoding them again.
+		return verts, bounds, k.hash(), false
+	}
 	if m.entries == nil {
 		m.entries = make(map[vertKey]*vertEntry)
 		m.seen = make(map[vertKey]int)
