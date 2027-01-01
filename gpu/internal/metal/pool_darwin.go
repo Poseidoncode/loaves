@@ -13,8 +13,13 @@ const (
 	// poolMinClass is the smallest buffer the pool keeps: smaller
 	// buffers live in client memory, see NewBuffer.
 	poolMinClass = 8 << 10
-	// poolBudget bounds the bytes of the buffers waiting in the pool.
-	poolBudget = 8 << 20
+	// poolBudget bounds the bytes of the buffers waiting in the pool, when
+	// frames release few. A frame that releases more, such as one of
+	// large transformed paths, raises the bound to twice what it
+	// released, up to poolBudgetMax: with a fixed bound the largest
+	// buffers never fit, and were created anew in every frame.
+	poolBudget    = 8 << 20
+	poolBudgetMax = 64 << 20
 	// poolIdleFrames is the number of frames a buffer waits in the pool
 	// before it is released.
 	poolIdleFrames = 60
@@ -29,6 +34,10 @@ type bufferPool struct {
 	free    map[int][]pooledBuffer
 	size    int // the bytes in pending and free
 	frameNo int
+	// released is the bytes released in this frame, kept or not, and
+	// budget the bound on size for this frame, from the last frame's.
+	released int
+	budget   int
 }
 
 type pooledBuffer struct {
@@ -60,7 +69,8 @@ func (p *bufferPool) get(class int) C.CFTypeRef {
 }
 
 func (p *bufferPool) put(class int, buf C.CFTypeRef) {
-	if p.size+class > poolBudget {
+	p.released += class
+	if p.size+class > max(p.budget, poolBudget) {
 		C.CFRelease(buf)
 		return
 	}
@@ -73,6 +83,8 @@ func (p *bufferPool) put(class int, buf C.CFTypeRef) {
 // has finished the work submitted so far.
 func (p *bufferPool) frame() {
 	p.frameNo++
+	p.budget = min(2*p.released, poolBudgetMax)
+	p.released = 0
 	if p.free == nil {
 		p.free = make(map[int][]pooledBuffer)
 	}
