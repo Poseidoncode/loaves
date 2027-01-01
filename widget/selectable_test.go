@@ -3,12 +3,16 @@ package widget
 import (
 	"fmt"
 	"image"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/Poseidoncode/loaves/f32"
 	"github.com/Poseidoncode/loaves/font"
 	"github.com/Poseidoncode/loaves/font/gofont"
 	"github.com/Poseidoncode/loaves/io/input"
 	"github.com/Poseidoncode/loaves/io/key"
+	"github.com/Poseidoncode/loaves/io/pointer"
 	"github.com/Poseidoncode/loaves/layout"
 	"github.com/Poseidoncode/loaves/op"
 	"github.com/Poseidoncode/loaves/text"
@@ -116,6 +120,57 @@ func TestSelectableConfigurations(t *testing.T) {
 					t.Errorf("expected consistent dimensions, static returned %#+v, interactive returned %#+v", staticDims, interactiveDims)
 				}
 			})
+		}
+	}
+}
+
+// A finger that moves over a selectable text scrolls the list around it,
+// also when it doesn't move straight, and the mouse selects.
+func TestSelectableInList(t *testing.T) {
+	shaper := text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection()))
+	for _, src := range []pointer.Source{pointer.Touch, pointer.Mouse} {
+		for _, dx := range []float32{0, 20, 60, 120} {
+			var s Selectable
+			s.SetText(strings.Repeat("The oven ran hot today.\n", 100))
+			list := layout.List{Axis: layout.Vertical}
+			r := new(input.Router)
+			start := time.Now()
+			gtx := layout.Context{
+				Ops:         new(op.Ops),
+				Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+				Constraints: layout.Exact(image.Pt(200, 200)),
+				Locale:      english,
+				Source:      r.Source(),
+				Now:         start,
+			}
+			frame := func() {
+				gtx.Ops.Reset()
+				list.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+					return s.Layout(gtx, shaper, font.Font{}, 12, op.CallOp{}, op.CallOp{})
+				})
+				r.Frame(gtx.Ops)
+			}
+			frame()
+			point := func(k pointer.Kind, x, y float32) {
+				gtx.Now = gtx.Now.Add(16 * time.Millisecond)
+				ev := pointer.Event{Kind: k, Source: src, Position: f32.Pt(x, y), Time: gtx.Now.Sub(start)}
+				if src == pointer.Mouse {
+					ev.Buttons = pointer.ButtonPrimary
+				}
+				r.Queue(ev)
+				frame()
+			}
+			point(pointer.Press, 20, 150)
+			for i := float32(1); i <= 50; i++ {
+				point(pointer.Move, 20+i*dx/50, 150-i*2)
+			}
+			a, b := s.Selection()
+			if src == pointer.Touch && (list.Position.Offset != 100 || a != b) {
+				t.Errorf("a finger moved by %g, -100: the list scrolled by %d, want 100, and %d to %d are selected", dx, list.Position.Offset, a, b)
+			}
+			if src == pointer.Mouse && (list.Position.Offset != 0 || a == b) {
+				t.Errorf("the mouse moved by %g, -100: the list scrolled by %d, want 0, and %d to %d are selected", dx, list.Position.Offset, a, b)
+			}
 		}
 	}
 }

@@ -104,6 +104,10 @@ type ClickKind uint8
 
 // Drag detects drag gestures in the form of pointer.Drag events.
 type Drag struct {
+	// NoTouch leaves fingers to other gestures: to the Scroll of a text,
+	// for example, whose Drag selects with the mouse.
+	NoTouch bool
+
 	dragging bool
 	pressed  bool
 	pid      pointer.ID
@@ -394,7 +398,7 @@ func (d *Drag) Update(cfg unit.Metric, q input.Source, axis Axis) (pointer.Event
 			break
 		}
 		e, ok := ev.(pointer.Event)
-		if !ok {
+		if !ok || d.NoTouch && e.Source == pointer.Touch {
 			continue
 		}
 

@@ -568,6 +568,194 @@ func TestEditorWheelBack(t *testing.T) {
 	}
 }
 
+// editorInput drives an Editor with a pointer, frame by frame.
+type editorInput struct {
+	e      *Editor
+	r      input.Router
+	gtx    layout.Context
+	start  time.Time
+	shaper *text.Shaper
+}
+
+func newEditorInput(e *Editor, size image.Point) *editorInput {
+	in := &editorInput{
+		e:      e,
+		start:  time.Now(),
+		shaper: text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection())),
+	}
+	in.gtx = layout.Context{
+		Ops:         new(op.Ops),
+		Constraints: layout.Exact(size),
+		Locale:      english,
+		Source:      in.r.Source(),
+		Now:         in.start,
+	}
+	in.frame()
+	return in
+}
+
+// frame lays the editor out and reports whether it wants the next frame
+// at once.
+func (in *editorInput) frame() bool {
+	in.r.WakeupTime() // forget what earlier frames asked for
+	in.gtx.Ops.Reset()
+	in.e.Layout(in.gtx, in.shaper, font.Font{}, unit.Sp(10), op.CallOp{}, op.CallOp{})
+	in.r.Frame(in.gtx.Ops)
+	at, ok := in.r.WakeupTime()
+	return ok && !at.After(in.gtx.Now)
+}
+
+func (in *editorInput) point(k pointer.Kind, src pointer.Source, x, y float32) {
+	e := pointer.Event{Kind: k, Source: src, Position: f32.Pt(x, y), Time: in.gtx.Now.Sub(in.start)}
+	if src == pointer.Mouse && k != pointer.Release {
+		e.Buttons = pointer.ButtonPrimary
+	}
+	in.r.Queue(e)
+	in.frame()
+}
+
+// hold lets time pass and returns how far the text scrolled.
+func (in *editorInput) hold(d time.Duration) int {
+	from := in.e.text.ScrollOff()
+	for ; d > 0; d -= 16 * time.Millisecond {
+		in.gtx.Now = in.gtx.Now.Add(16 * time.Millisecond)
+		in.frame()
+	}
+	by := in.e.text.ScrollOff().Sub(from)
+	return by.X + by.Y // only one of the axes scrolls
+}
+
+// A finger scrolls the text, in whatever direction it starts, and a tap
+// sets the caret.
+func TestEditorFinger(t *testing.T) {
+	for _, dx := range []float32{0, 20, 60, 120} {
+		e := new(Editor)
+		e.SetText(strings.Repeat("some words in a line\n", 100))
+		in := newEditorInput(e, image.Pt(300, 200))
+		in.point(pointer.Press, pointer.Touch, 50, 150)
+		for i := float32(1); i <= 50; i++ {
+			in.gtx.Now = in.gtx.Now.Add(16 * time.Millisecond)
+			in.point(pointer.Move, pointer.Touch, 50+i*dx/50, 150-i*2)
+		}
+		if y := e.text.ScrollOff().Y; y != 100 {
+			t.Errorf("a finger moved by %v, -100: scrolled by %d, want 100", dx, y)
+		}
+		if start, end := e.Selection(); start != 0 || end != 0 {
+			t.Errorf("a finger moved by %v, -100: selected %d to %d", dx, end, start)
+		}
+		in.gtx.Now = in.gtx.Now.Add(time.Second) // at rest before it is lifted
+		in.point(pointer.Move, pointer.Touch, 50+dx, 50)
+		in.point(pointer.Release, pointer.Touch, 50+dx, 50)
+		in.gtx.Now = in.gtx.Now.Add(time.Second)
+		in.point(pointer.Press, pointer.Touch, 50, 150)
+		in.point(pointer.Release, pointer.Touch, 50, 150)
+		if start, end := e.Selection(); start == 0 || end != start {
+			t.Errorf("a tap selected %d to %d, want the caret there", end, start)
+		}
+		if in.hold(time.Second) != 0 || in.frame() {
+			t.Error("after a tap the text moves")
+		}
+	}
+}
+
+// The text scrolls on while the mouse is held beyond the edge with a
+// selection in progress.
+func TestEditorMouseBeyondEdge(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		singleLine bool
+		text       string
+		size       image.Point
+		axis       f32.Point
+	}{
+		{"lines", false, strings.Repeat("some words in a line\n", 100), image.Pt(300, 200), f32.Pt(0, 1)},
+		{"field", true, strings.Repeat("some words in a line ", 50), image.Pt(200, 20), f32.Pt(1, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Editor{SingleLine: tc.singleLine}
+			e.SetText(tc.text)
+			in := newEditorInput(e, tc.size)
+			mid := layout.FPt(tc.size).Mul(.5)
+			in.point(pointer.Press, pointer.Mouse, mid.X, mid.Y)
+			_, from := e.Selection()
+			// to moves the mouse beyond the far edge, or beyond the
+			// near edge if past is negative.
+			to := func(past float32) {
+				p := mid
+				far := past + tc.axis.X*float32(tc.size.X) + tc.axis.Y*float32(tc.size.Y)
+				if past < 0 {
+					far = past
+				}
+				if tc.singleLine {
+					p.X = far
+				} else {
+					p.Y = far
+				}
+				in.point(pointer.Move, pointer.Mouse, p.X, p.Y)
+			}
+			to(5)
+			near := in.hold(time.Second / 2)
+			to(30)
+			far := in.hold(time.Second / 2)
+			if near < 30 || near > 80 || far < 250 || far > 350 {
+				t.Errorf("in half a second the text scrolled by %d with the mouse near and by %d with it farther off", near, far)
+			}
+			if !in.frame() {
+				t.Error("a mouse held beyond the edge asks for no frames")
+			}
+			if _, end := e.Selection(); end != from {
+				t.Errorf("the selection starts at %d, want %d", end, from)
+			}
+
+			// It stops at the end, and at the start.
+			to(1000)
+			in.hold(2 * time.Second)
+			b := e.text.ScrollBounds()
+			if off := e.text.ScrollOff(); off != b.Max {
+				t.Errorf("scrolled to %v, the end is at %v", off, b.Max)
+			}
+			if start, _ := e.Selection(); start != e.Len() {
+				t.Errorf("selected up to %d, want %d", start, e.Len())
+			}
+			if in.frame() {
+				t.Error("at the end it asks for frames")
+			}
+			to(-1000)
+			in.hold(2 * time.Second)
+			if off := e.text.ScrollOff(); off != b.Min {
+				t.Errorf("scrolled to %v, the start is at %v", off, b.Min)
+			}
+
+			// Let go or out of reach, it stands still.
+			to(30)
+			in.point(pointer.Release, pointer.Mouse, mid.X, mid.Y+1000)
+			if d := in.hold(time.Second); d != 0 {
+				t.Errorf("after the button was let go the text scrolled by %d", d)
+			}
+			in.point(pointer.Press, pointer.Mouse, mid.X, mid.Y)
+			to(30)
+			src := in.gtx.Source
+			in.gtx = in.gtx.Disabled()
+			if d := in.hold(time.Second); d != 0 {
+				t.Errorf("a disabled editor scrolled by %d", d)
+			}
+			in.point(pointer.Release, pointer.Mouse, mid.X, mid.Y+1000)
+			in.gtx.Source = src
+			if d := in.hold(time.Second); d != 0 {
+				t.Errorf("let go while it was disabled, the editor scrolled by %d", d)
+			}
+			in.point(pointer.Press, pointer.Mouse, mid.X, mid.Y)
+			to(30)
+			in.r.Frame(new(op.Ops)) // without the editor
+			in.r.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse})
+			in.r.Frame(new(op.Ops))
+			if d := in.hold(time.Second); d != 0 {
+				t.Errorf("let go while it wasn't shown, the editor scrolled by %d", d)
+			}
+		})
+	}
+}
+
 func TestEditorDimensions(t *testing.T) {
 	e := new(Editor)
 	r := new(input.Router)

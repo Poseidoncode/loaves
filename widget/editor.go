@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"image"
 	"io"
-	"math"
 	"strings"
 	"time"
 	"unicode"
@@ -84,7 +83,11 @@ type Editor struct {
 		scratch []byte
 	}
 
-	dragging    bool
+	dragging bool
+	// dragPos is where the mouse that selects was last, and drifted is
+	// when drift last scrolled the text.
+	dragPos     image.Point
+	drifted     time.Time
 	dragger     gesture.Drag
 	scroller    gesture.Scroll
 	scrollCaret bool
@@ -261,6 +264,7 @@ func (e *Editor) processPointer(gtx layout.Context) (EditorEvent, bool) {
 			return ev, ok
 		}
 	}
+	e.dragger.NoTouch = true // a finger scrolls
 	for {
 		evt, ok := e.dragger.Update(gtx.Metric, gtx.Source, gesture.Both)
 		if !ok {
@@ -272,10 +276,60 @@ func (e *Editor) processPointer(gtx layout.Context) (EditorEvent, bool) {
 		}
 	}
 
+	e.drift(gtx)
+
 	if (sdist > 0 && soff >= smax) || (sdist < 0 && soff <= smin) {
 		e.scroller.Stop()
 	}
 	return nil, false
+}
+
+// selectTo moves the caret to pos, where the mouse that selects is, or to
+// the text at the edge if that is beyond it: drift brings the rest.
+func (e *Editor) selectTo(pos image.Point) {
+	e.dragPos = pos
+	past := e.beyond()
+	e.text.MoveCoord(pos.Sub(past))
+	e.scrollCaret = past == image.Point{}
+}
+
+// beyond returns how far dragPos is beyond the edge of the view, along
+// the axis that scrolls.
+func (e *Editor) beyond() image.Point {
+	p, size := e.dragPos, e.text.Dimensions().Size
+	if e.SingleLine {
+		return image.Pt(p.X-max(0, min(p.X, size.X-1)), 0)
+	}
+	return image.Pt(0, p.Y-max(0, min(p.Y, size.Y-1)))
+}
+
+// drift scrolls on while the mouse that selects is held beyond the edge
+// of the view: the farther off it is, the faster.
+func (e *Editor) drift(gtx layout.Context) {
+	if !gtx.Enabled() {
+		e.dragging = false // it doesn't learn when the button is let go
+	}
+	var past image.Point
+	if e.dragging {
+		past = e.beyond()
+	}
+	b := e.text.ScrollBounds().Sub(e.text.ScrollOff())
+	if !(past.X < 0 && b.Min.X < 0 || past.X > 0 && b.Max.X > 0 ||
+		past.Y < 0 && b.Min.Y < 0 || past.Y > 0 && b.Max.Y > 0) {
+		e.drifted = time.Time{}
+		return
+	}
+	if e.drifted.IsZero() {
+		e.drifted = gtx.Now
+	}
+	// In a second 20 times the distance; a late frame makes no leap.
+	dt := min(gtx.Now.Sub(e.drifted), time.Second/10).Seconds()
+	if d := image.Pt(int(float64(20*past.X)*dt), int(float64(20*past.Y)*dt)); d != (image.Point{}) {
+		e.drifted = gtx.Now
+		e.text.ScrollRel(d.X, d.Y)
+		e.selectTo(e.dragPos)
+	}
+	gtx.Execute(op.InvalidateCmd{})
 }
 
 func (e *Editor) processPointerEvent(gtx layout.Context, ev event.Event) (EditorEvent, bool) {
@@ -286,10 +340,8 @@ func (e *Editor) processPointerEvent(gtx layout.Context, ev event.Event) (Editor
 			evt.Kind == gesture.KindClick && evt.Source == pointer.Touch:
 			prevCaretPos, _ := e.text.Selection()
 			e.blinkStart = gtx.Now
-			e.text.MoveCoord(image.Point{
-				X: int(math.Round(float64(evt.Position.X))),
-				Y: int(math.Round(float64(evt.Position.Y))),
-			})
+			e.dragPos = evt.Position
+			e.text.MoveCoord(evt.Position)
 			gtx.Execute(key.FocusCmd{Tag: e})
 			if !e.ReadOnly {
 				gtx.Execute(key.SoftKeyboardCmd{Show: true})
@@ -308,7 +360,7 @@ func (e *Editor) processPointerEvent(gtx layout.Context, ev event.Event) (Editor
 			} else {
 				e.text.ClearSelection()
 			}
-			e.dragging = true
+			e.dragging = evt.Source != pointer.Touch
 
 			// Process multi-clicks.
 			switch {
@@ -323,24 +375,18 @@ func (e *Editor) processPointerEvent(gtx layout.Context, ev event.Event) (Editor
 			}
 		}
 	case pointer.Event:
-		release := false
-		switch {
-		case evt.Kind == pointer.Release && evt.Source != pointer.Touch:
-			release = true
-			fallthrough
-		case evt.Kind == pointer.Drag && evt.Source != pointer.Touch:
-			if e.dragging {
-				e.blinkStart = gtx.Now
-				e.text.MoveCoord(image.Point{
-					X: int(math.Round(float64(evt.Position.X))),
-					Y: int(math.Round(float64(evt.Position.Y))),
-				})
-				e.scrollCaret = true
-
-				if release {
-					e.dragging = false
-				}
-			}
+		if !e.dragging {
+			break
+		}
+		e.blinkStart = gtx.Now
+		switch evt.Kind {
+		case pointer.Drag:
+			e.selectTo(evt.Position.Round())
+		case pointer.Release:
+			e.selectTo(evt.Position.Round())
+			e.dragging = false
+		case pointer.Cancel:
+			e.dragging = false
 		}
 	}
 	return nil, false

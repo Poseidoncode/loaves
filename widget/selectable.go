@@ -257,11 +257,11 @@ func (e *Selectable) processPointer(gtx layout.Context) {
 			}
 		case pointer.Event:
 			release := false
-			switch {
-			case evt.Kind == pointer.Release && evt.Source != pointer.Touch:
+			switch evt.Kind {
+			case pointer.Release:
 				release = true
 				fallthrough
-			case evt.Kind == pointer.Drag && evt.Source != pointer.Touch:
+			case pointer.Drag:
 				if e.dragging {
 					e.text.MoveCoord(image.Point{
 						X: int(math.Round(float64(evt.Position.X))),
@@ -286,6 +286,7 @@ func (e *Selectable) clickDragEvents(gtx layout.Context) []event.Event {
 		}
 		combinedEvents = append(combinedEvents, evt)
 	}
+	e.dragger.NoTouch = true // a finger scrolls what is around the label
 	for {
 		evt, ok := e.dragger.Update(gtx.Metric, gtx.Source, gesture.Both)
 		if !ok {
