@@ -50,8 +50,7 @@ const capsuleCorner = 1
 const capsuleMinLines = 8
 
 // newCapsulePipeline returns the pipeline that draws capsules and its
-// uniforms, or nil when the device can't, as Direct3D can't: there are
-// no capsule shaders for it.
+// uniforms, or nil when the device can't.
 func newCapsulePipeline(ctx driver.Device) (*pipeline, *stencilUniforms) {
 	if !useCapsules {
 		return nil, nil

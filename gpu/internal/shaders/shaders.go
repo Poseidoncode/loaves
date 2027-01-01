@@ -20,6 +20,8 @@ var (
 	zcapsule_frag_0_glsl100es string
 	//go:embed zcapsule.frag.0.glsl150
 	zcapsule_frag_0_glsl150 string
+	//go:embed zcapsule.frag.0.dxbc
+	zcapsule_frag_0_dxbc string
 	//go:embed zcapsule.frag.0.metallibmacos
 	zcapsule_frag_0_metallibmacos string
 	//go:embed zcapsule.frag.0.metallibios
@@ -40,6 +42,8 @@ var (
 	zcapsule_vert_0_glsl100es string
 	//go:embed zcapsule.vert.0.glsl150
 	zcapsule_vert_0_glsl150 string
+	//go:embed zcapsule.vert.0.dxbc
+	zcapsule_vert_0_dxbc string
 	//go:embed zcapsule.vert.0.metallibmacos
 	zcapsule_vert_0_metallibmacos string
 	//go:embed zcapsule.vert.0.metallibios
@@ -65,6 +69,7 @@ func init() {
 		Shader_capsule_frag.GLSL150 = zcapsule_frag_0_glsl150
 	}
 	if d3d11 {
+		Shader_capsule_frag.DXBC = zcapsule_frag_0_dxbc
 	}
 	if runtime.GOOS == "darwin" {
 		Shader_capsule_frag.MetalLib = zcapsule_frag_0_metallibmacos
@@ -86,6 +91,7 @@ func init() {
 		Shader_capsule_vert.GLSL150 = zcapsule_vert_0_glsl150
 	}
 	if d3d11 {
+		Shader_capsule_vert.DXBC = zcapsule_vert_0_dxbc
 	}
 	if runtime.GOOS == "darwin" {
 		Shader_capsule_vert.MetalLib = zcapsule_vert_0_metallibmacos
