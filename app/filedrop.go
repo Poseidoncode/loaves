@@ -43,6 +43,8 @@ func (k FileDropKind) String() string {
 // FileDropEvent reports files dragged from the operating system onto the
 // window. Like [FrameEvent], it is delivered by [Window.Event]; the drag
 // events arrive in order, and consecutive FileDragMove events are merged.
+// It draws no frame by itself: call [Window.Invalidate] when it changes
+// what the window shows.
 //
 // A program that does not handle it can ignore it. The window accepts
 // every drag of files, so the pointer shows the "copy" cursor over the
