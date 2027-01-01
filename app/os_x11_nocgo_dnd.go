@@ -4,9 +4,7 @@
 
 package app
 
-// Files dragged in from a file manager, by the XDND protocol, version 5,
-// as the target of the drag. See
-// https://www.freedesktop.org/wiki/Specifications/XDND/.
+// The X requests of XDND, see os_x11_xdnd.go.
 
 import (
 	"encoding/binary"
@@ -15,161 +13,115 @@ import (
 	"github.com/jezek/xgb/xproto"
 )
 
-// xdndVersion is the newest version of the protocol this window speaks.
-const xdndVersion = 5
-
-type xdndState struct {
-	atoms struct {
-		aware, enter, position, status, leave, drop, finished, selection,
-		typeList, actionCopy, uriList xproto.Atom
+// DragFiles starts a drag of the files out of the window, from the button
+// that is down.
+func (w *x11Window) DragFiles(paths []string) error {
+	if w.pointerBtns == 0 {
+		return errNoButton
 	}
-	// source is the window of the program the drag comes from, 0 when no
-	// drag is over this window.
-	source  xproto.Window
-	version uint32
-	// files is true when the drag offers text/uri-list.
-	files bool
-	// entered is true once FileDragEnter was sent.
-	entered bool
-	// pending is the position of a drop waiting for the files to arrive.
-	pending image.Point
-	// prop is the property the files are asked to be written in.
-	prop xproto.Atom
+	if err := w.dnd.start(paths); err != nil {
+		return err
+	}
+	// The pointer now belongs to the drag: the window sees no release.
+	w.pointerBtns = 0
+	return nil
 }
 
-// initXDND announces that the window takes drags.
-func (w *x11Window) initXDND() {
-	a := &w.dnd.atoms
-	a.aware = w.atom("XdndAware")
-	a.enter = w.atom("XdndEnter")
-	a.position = w.atom("XdndPosition")
-	a.status = w.atom("XdndStatus")
-	a.leave = w.atom("XdndLeave")
-	a.drop = w.atom("XdndDrop")
-	a.finished = w.atom("XdndFinished")
-	a.selection = w.atom("XdndSelection")
-	a.typeList = w.atom("XdndTypeList")
-	a.actionCopy = w.atom("XdndActionCopy")
-	a.uriList = w.atom("text/uri-list")
-	w.dnd.prop = w.atom("GIO_XDND_FILES")
-	v := make([]byte, 4)
-	binary.LittleEndian.PutUint32(v, xdndVersion)
-	xproto.ChangeProperty(w.conn, xproto.PropModeReplace, w.xw, a.aware, xproto.AtomAtom, 32, 1, v)
-}
-
-// xdndMessage handles a client message of the protocol. It reports
-// whether the message was one.
-func (w *x11Window) xdndMessage(e xproto.ClientMessageEvent) bool {
-	a := &w.dnd.atoms
-	if e.Format != 32 || a.enter == xproto.AtomNone {
+// dndClientMessage passes a client message on to the drags. It reports
+// whether the message was theirs.
+func (w *x11Window) dndClientMessage(e xproto.ClientMessageEvent) bool {
+	if e.Format != 32 {
 		return false
 	}
-	d := e.Data.Data32
-	switch e.Type {
-	case a.enter:
-		w.dnd.source = xproto.Window(d[0])
-		w.dnd.version = d[1] >> 24
-		w.dnd.entered = false
-		w.dnd.files = false
-		types := []xproto.Atom{xproto.Atom(d[2]), xproto.Atom(d[3]), xproto.Atom(d[4])}
-		if d[1]&1 != 0 {
-			// More than three types: they are in a property of the source.
-			if r, err := xproto.GetProperty(w.conn, false, w.dnd.source, a.typeList, xproto.AtomAtom, 0, 1<<12).Reply(); err == nil && r.Format == 32 {
-				types = types[:0]
-				for i := 0; i+4 <= len(r.Value); i += 4 {
-					types = append(types, xproto.Atom(binary.LittleEndian.Uint32(r.Value[i:])))
-				}
-			}
-		}
-		for _, t := range types {
-			if t == a.uriList {
-				w.dnd.files = true
-			}
-		}
-	case a.position:
-		if xproto.Window(d[0]) != w.dnd.source {
-			return true
-		}
-		pos := w.dndPosition(d[2])
-		if w.dnd.files {
-			kind := FileDragMove
-			if !w.dnd.entered {
-				w.dnd.entered = true
-				kind = FileDragEnter
-			}
-			w.ProcessEvent(FileDropEvent{Kind: kind, Position: pos})
-		}
-		w.dndReply(w.dnd.files, a.status)
-	case a.leave:
-		if xproto.Window(d[0]) == w.dnd.source && w.dnd.entered {
-			w.ProcessEvent(FileDropEvent{Kind: FileDragLeave})
-		}
-		w.dndEnd()
-	case a.drop:
-		if xproto.Window(d[0]) != w.dnd.source {
-			return true
-		}
-		if !w.dnd.files {
-			w.dndReply(false, a.finished)
-			w.dndEnd()
-			return true
-		}
-		// The files are asked for, and arrive as a SelectionNotify.
-		xproto.ConvertSelection(w.conn, w.xw, a.selection, a.uriList, w.dnd.prop, xproto.Timestamp(d[2]))
-	default:
-		return false
-	}
-	return true
+	var d [5]uint32
+	copy(d[:], e.Data.Data32)
+	return w.dnd.message(uint32(e.Type), d)
 }
 
-// dndPosition converts the root-window coordinates (x<<16 | y) of an
-// XdndPosition to pixels of the window.
-func (w *x11Window) dndPosition(packed uint32) image.Point {
-	x, y := int16(packed>>16), int16(packed)
-	r, err := xproto.TranslateCoordinates(w.conn, w.screen.Root, w.xw, x, y).Reply()
-	if err != nil {
-		return image.Point{}
-	}
-	w.dnd.pending = image.Pt(int(r.DstX), int(r.DstY))
-	return w.dnd.pending
-}
+func (w *x11Window) dndAtom(name string) uint32 { return uint32(w.atom(name)) }
 
-// dndReply sends XdndStatus or XdndFinished to the source.
-func (w *x11Window) dndReply(accept bool, typ xproto.Atom) {
-	var flags, action uint32
-	if accept {
-		flags, action = 1, uint32(w.dnd.atoms.actionCopy)
-	}
+func (w *x11Window) dndSend(dst, typ uint32, data [5]uint32) {
 	ev := xproto.ClientMessageEvent{
 		Format: 32,
-		Window: w.dnd.source,
-		Type:   typ,
-		Data:   xproto.ClientMessageDataUnionData32New([]uint32{uint32(w.xw), flags, 0, 0, action}),
+		Window: xproto.Window(dst),
+		Type:   xproto.Atom(typ),
+		Data:   xproto.ClientMessageDataUnionData32New(data[:]),
 	}
-	xproto.SendEvent(w.conn, false, w.dnd.source, 0, string(ev.Bytes()))
+	xproto.SendEvent(w.conn, false, xproto.Window(dst), 0, string(ev.Bytes()))
 }
 
-func (w *x11Window) dndEnd() {
-	w.dnd.source, w.dnd.files, w.dnd.entered = 0, false, false
+func (w *x11Window) dndAtoms(win, prop uint32) []uint32 {
+	r, err := xproto.GetProperty(w.conn, false, xproto.Window(win), xproto.Atom(prop), xproto.AtomAtom, 0, 1<<12).Reply()
+	if err != nil || r.Format != 32 {
+		return nil
+	}
+	var l []uint32
+	for i := 0; i+4 <= len(r.Value); i += 4 {
+		l = append(l, binary.LittleEndian.Uint32(r.Value[i:]))
+	}
+	return l
 }
 
-// xdndFiles handles the SelectionNotify that answers a drop. It reports
-// whether the event was one.
-func (w *x11Window) xdndFiles(e xproto.SelectionNotifyEvent) bool {
-	if e.Selection != w.dnd.atoms.selection || w.dnd.source == 0 {
+func (w *x11Window) dndTake(prop uint32) []byte {
+	r, err := xproto.GetProperty(w.conn, true, w.xw, xproto.Atom(prop), xproto.GetPropertyTypeAny, 0, 1<<20).Reply()
+	if err != nil || r.Format != 8 {
+		return nil
+	}
+	return r.Value
+}
+
+func (w *x11Window) dndSetProperty(win, prop, typ uint32, data []byte) {
+	xproto.ChangeProperty(w.conn, xproto.PropModeReplace, xproto.Window(win), xproto.Atom(prop), xproto.Atom(typ), 8, uint32(len(data)), data)
+}
+
+func (w *x11Window) dndSetAtoms(win, prop, typ uint32, atoms []uint32) {
+	buf := make([]byte, 4*len(atoms))
+	for i, a := range atoms {
+		binary.LittleEndian.PutUint32(buf[4*i:], a)
+	}
+	xproto.ChangeProperty(w.conn, xproto.PropModeReplace, xproto.Window(win), xproto.Atom(prop), xproto.Atom(typ), 32, uint32(len(atoms)), buf)
+}
+
+func (w *x11Window) dndConvert(selection, target, prop, time uint32) {
+	xproto.ConvertSelection(w.conn, w.xw, xproto.Atom(selection), xproto.Atom(target), xproto.Atom(prop), xproto.Timestamp(time))
+}
+
+func (w *x11Window) dndNotify(requestor, selection, target, prop, time uint32) {
+	ev := xproto.SelectionNotifyEvent{
+		Time: xproto.Timestamp(time), Requestor: xproto.Window(requestor),
+		Selection: xproto.Atom(selection), Target: xproto.Atom(target), Property: xproto.Atom(prop),
+	}
+	xproto.SendEvent(w.conn, false, xproto.Window(requestor), 0, string(ev.Bytes()))
+}
+
+func (w *x11Window) dndTranslate(win uint32, x, y int) (uint32, image.Point) {
+	dst := xproto.Window(win)
+	if dst == 0 {
+		dst = w.screen.Root
+	}
+	r, err := xproto.TranslateCoordinates(w.conn, w.screen.Root, dst, int16(x), int16(y)).Reply()
+	if err != nil {
+		return 0, image.Point{}
+	}
+	return uint32(r.Child), image.Pt(int(r.DstX), int(r.DstY))
+}
+
+func (w *x11Window) dndGrab(selection uint32) bool {
+	r, err := xproto.GrabPointer(w.conn, false, w.xw,
+		xproto.EventMaskButtonRelease|xproto.EventMaskPointerMotion|xproto.EventMaskButtonMotion,
+		xproto.GrabModeAsync, xproto.GrabModeAsync, xproto.WindowNone, xproto.CursorNone,
+		xproto.TimeCurrentTime).Reply()
+	if err != nil || r.Status != xproto.GrabStatusSuccess {
 		return false
 	}
-	var paths []string
-	if e.Property != xproto.AtomNone {
-		r, err := xproto.GetProperty(w.conn, true, w.xw, e.Property, xproto.GetPropertyTypeAny, 0, 1<<20).Reply()
-		if err == nil && r.Format == 8 {
-			paths = parseURIList(r.Value)
-		}
-	}
-	w.dndReply(len(paths) > 0, w.dnd.atoms.finished)
-	if len(paths) > 0 {
-		w.ProcessEvent(FileDropEvent{Kind: FileDrop, Position: w.dnd.pending, Paths: paths})
-	}
-	w.dndEnd()
+	// Escape must reach this window wherever the pointer is. A refused
+	// keyboard grab only costs that.
+	xproto.GrabKeyboard(w.conn, false, w.xw, xproto.TimeCurrentTime, xproto.GrabModeAsync, xproto.GrabModeAsync)
+	xproto.SetSelectionOwner(w.conn, w.xw, xproto.Atom(selection), xproto.TimeCurrentTime)
 	return true
+}
+
+func (w *x11Window) dndUngrab() {
+	xproto.UngrabPointer(w.conn, xproto.TimeCurrentTime)
+	xproto.UngrabKeyboard(w.conn, xproto.TimeCurrentTime)
 }

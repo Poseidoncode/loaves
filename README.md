@@ -69,6 +69,10 @@ Platforms:
   `CGO_ENABLED=0` builds on Linux X11.
 - IBus and Fcitx5 input, keyboard layouts with AltGr and dead keys, large
   clipboard transfers, and fixes for closing and resizing X11 windows.
+- **Clipboard and file drags** (`app`): on X11 with cgo, Wayland and the
+  web the clipboard carries HTML, pictures and other types besides text.
+  On X11 with cgo and on Wayland, files drag out of windows
+  (`Window.DragFiles`) and into them.
 - **Pens** (`io/pointer`, `app`, branch `pen-input`): a new source,
   `pointer.Pen`, and `Event.Pressure`, `Tilt`, `Twist` and `Eraser`. On
   Windows, from `GetPointerPenInfo`, with the readings that arrive
@@ -106,6 +110,8 @@ Fixes:
   wrong bounds of rotated areas in `io/input`.
 - Word deletion, redo and word movement in `Editor`. Masked text is no
   longer copied to the clipboard.
+- A window destroyed with events still pending no longer hangs or opens a
+  second window.
 - Panics on very large text and damaged bitmap glyphs.
 - `golang.org/x/image` v0.43.0, for four vulnerabilities in the TIFF
   decoder.
@@ -118,6 +124,9 @@ stores it in a `uint16` needs a change.
 `pointer.Event` has four more fields and `pointer.Source` one more value,
 `Pen`. Code that switches on `Source` and panics on unknown values needs
 a case for it.
+
+`widget.Editor` and `widget.Selectable` have `Hit` and `CaretBounds`, and
+`Editor` has `Cut`, for selection handles that a program draws itself.
 
 `font/opentype.Parse` and `ParseCollection` keep using the bytes they are
 given, without a copy, so those bytes must not change afterwards.

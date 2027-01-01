@@ -100,8 +100,7 @@ type x11Window struct {
 	closing   *ClosingEvent
 	delivered *ClosingEvent
 
-	dnd    xdndState
-	dndOut xdndDrag
+	dnd xdnd
 
 	events      chan xgb.Event
 	wakeups     chan struct{}
@@ -568,15 +567,15 @@ func (w *x11Window) handleEvent(xev xgb.Event) bool {
 	case xproto.ButtonPressEvent:
 		w.button(e.Detail, e.State, e.EventX, e.EventY, e.Time, true)
 	case xproto.ButtonReleaseEvent:
-		if w.dndOut.holding {
-			w.dragRelease(e.RootX, e.RootY, e.Time)
+		if w.dnd.holding() {
+			w.dnd.release(uint32(e.Time))
 			break
 		}
 		w.button(e.Detail, e.State, e.EventX, e.EventY, e.Time, false)
 	case xproto.MotionNotifyEvent:
 		w.mods = e.State
-		if w.dndOut.holding {
-			w.dragMotion(e.RootX, e.RootY, e.Time)
+		if w.dnd.holding() {
+			w.dnd.motion(int(e.RootX), int(e.RootY), uint32(e.Time))
 			break
 		}
 		w.ProcessEvent(pointer.Event{
@@ -608,7 +607,7 @@ func (w *x11Window) handleEvent(xev xgb.Event) bool {
 	case xproto.MappingNotifyEvent:
 		w.loadKeymap()
 	case xproto.SelectionNotifyEvent:
-		if w.xdndFiles(e) {
+		if w.dnd.selectionNotify(uint32(e.Selection), uint32(e.Property)) {
 			break
 		}
 		rd := w.clipboard.reads[e.Target]
@@ -656,11 +655,11 @@ func (w *x11Window) handleEvent(xev xgb.Event) bool {
 	case xproto.PropertyNotifyEvent:
 		w.propertyChanged(e)
 	case xproto.SelectionRequestEvent:
-		if !w.dragSelection(e) {
+		if !w.dnd.selectionRequest(uint32(e.Requestor), uint32(e.Selection), uint32(e.Target), uint32(e.Property), uint32(e.Time)) {
 			w.selectionRequest(e)
 		}
 	case xproto.ClientMessageEvent:
-		if w.dragMessage(e) || w.xdndMessage(e) {
+		if w.dndClientMessage(e) {
 			break
 		}
 		if e.Format == 32 && xproto.Atom(e.Data.Data32[0]) == w.atoms.evDelWindow {
@@ -980,9 +979,9 @@ func (w *x11Window) keysym(code xproto.Keycode, state uint16) uint32 {
 func (w *x11Window) key(code xproto.Keycode, state uint16, ks key.State, t xproto.Timestamp) {
 	w.mods = state
 	sym := w.keysym(code, state)
-	if w.dndOut.holding && sym == 0xff1b && ks == key.Press {
+	if w.dnd.holding() && sym == escapeKeysym && ks == key.Press {
 		// Escape abandons a drag of files out of the window.
-		w.dragCancel()
+		w.dnd.cancel()
 		return
 	}
 	handled := false
@@ -1215,7 +1214,7 @@ func newX11Window(gioWin *callbacks, options []Option) error {
 	a.wmStateMaximizedVert = w.atom("_NET_WM_STATE_MAXIMIZED_VERT")
 	a.wmChangeState = w.atom("WM_CHANGE_STATE")
 	a.incr = w.atom("INCR")
-	w.initXDND()
+	w.dnd.init(w, uint32(w.xw), func(e FileDropEvent) { w.ProcessEvent(e) })
 
 	// WM_HINTS with the input hint, so window managers give the window
 	// keyboard focus.

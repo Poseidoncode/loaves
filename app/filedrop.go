@@ -50,10 +50,10 @@ func (k FileDropKind) String() string {
 // every drag of files, so the pointer shows the "copy" cursor over the
 // whole window; a program decides on FileDrop where to use the files.
 //
-// FileDropEvent is supported on macOS, Windows and X11. Windows reports
-// only FileDrop, since the system does not tell the window about the drag
-// before the drop. On X11 the drag source hands over the files only at the
-// drop, so FileDragEnter has no Paths there.
+// FileDropEvent is supported on macOS, Windows, X11 and Wayland. Windows
+// reports only FileDrop, since the system does not tell the window about
+// the drag before the drop. On X11 and Wayland the drag source hands over
+// the files only at the drop, so FileDragEnter has no Paths there.
 type FileDropEvent struct {
 	Kind FileDropKind
 	// Position is where the pointer is, in pixels from the top left of the

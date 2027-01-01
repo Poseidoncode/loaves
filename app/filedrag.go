@@ -11,8 +11,8 @@ import (
 )
 
 // ErrFileDragUnsupported is returned by [Window.DragFiles] where a window
-// cannot drag files out to other programs: Windows, Wayland, and X11 with
-// cgo, Android, iOS and the web.
+// cannot drag files out to other programs: Windows, Android, iOS and the
+// web, and a Wayland compositor without drag and drop.
 var ErrFileDragUnsupported = errors.New("app: dragging files out of the window is not supported here")
 
 // errNoButton is returned when no mouse button is down: the system starts
@@ -37,8 +37,8 @@ type fileDragger interface {
 //
 // On X11 the drag ends with the button, and Escape abandons it.
 //
-// DragFiles is supported on macOS and on X11 without cgo, by the XDND
-// protocol. Elsewhere it returns [ErrFileDragUnsupported]. It is also an
+// DragFiles is supported on macOS, on X11 by the XDND protocol and on
+// Wayland. Elsewhere it returns [ErrFileDragUnsupported]. It is also an
 // error to call it with no mouse button down.
 func (w *Window) DragFiles(paths []string) error {
 	if len(paths) == 0 {

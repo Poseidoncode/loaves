@@ -1058,7 +1058,7 @@ func (t flushEvent) ImplementsEvent() {}
 var theFlushEvent flushEvent
 
 // formatClipboard is implemented by the drivers that carry formats other
-// than text: macOS, Windows and X11 without cgo.
+// than text: macOS, Windows, X11, Wayland and browsers.
 type formatClipboard interface {
 	// WriteClipboardItems replaces the clipboard with one entry that has
 	// every item as a format.

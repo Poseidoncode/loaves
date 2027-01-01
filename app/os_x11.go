@@ -29,7 +29,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,7 +45,6 @@ import (
 	"github.com/Poseidoncode/loaves/io/key"
 	"github.com/Poseidoncode/loaves/io/pointer"
 	"github.com/Poseidoncode/loaves/io/system"
-	"github.com/Poseidoncode/loaves/io/transfer"
 	"github.com/Poseidoncode/loaves/op"
 	"github.com/Poseidoncode/loaves/unit"
 
@@ -115,9 +113,8 @@ type x11Window struct {
 	pointerBtns pointer.Buttons
 	pens        x11Pens
 
-	clipboard struct {
-		content []byte
-	}
+	clipboard x11Clipboard
+	dnd       xdnd
 	cursor    pointer.Cursor
 	config    Config
 	closing   *ClosingEvent
@@ -128,10 +125,6 @@ type x11Window struct {
 	handler     x11EventHandler
 	buf         [100]byte
 	loop        loopGoroutine
-	// incoming collects a large paste that arrives in parts.
-	incoming    []byte
-	readingIncr bool
-
 	// cpuExposed is set when the server asks for part of the window
 	// to be drawn again.
 	cpuExposed atomic.Bool
@@ -215,20 +208,6 @@ func haveGPUDevice() bool {
 
 func (w *x11Window) SetAnimating(anim bool) {
 	w.animating = anim
-}
-
-func (w *x11Window) ReadClipboard() {
-	// Forget an earlier paste in parts that never completed.
-	w.readingIncr = false
-	w.incoming = nil
-	C.XDeleteProperty(w.x, w.xw, w.atoms.clipboardContent)
-	C.XConvertSelection(w.x, w.atoms.clipboard, w.atoms.utf8string, w.atoms.clipboardContent, w.xw, C.CurrentTime)
-}
-
-func (w *x11Window) WriteClipboard(mime string, s []byte) {
-	w.clipboard.content = s
-	C.XSetSelectionOwner(w.x, w.atoms.clipboard, w.xw, C.CurrentTime)
-	C.XSetSelectionOwner(w.x, w.atoms.primary, w.xw, C.CurrentTime)
 }
 
 func (w *x11Window) Configure(options []Option) {
@@ -712,6 +691,11 @@ func (h *x11EventHandler) handleEvents() bool {
 			}
 			kevt := (*C.XKeyPressedEvent)(unsafe.Pointer(xev))
 			sym, events := h.w.xkb.DispatchKey(uint32(kevt.keycode), ks)
+			if w.dnd.holding() && sym == escapeKeysym && ks == key.Press {
+				// Escape abandons a drag of files out of the window.
+				w.forgiving(w.dnd.cancel)
+				continue
+			}
 			handledByIME := false
 			if w.fcitx != nil {
 				// Fcitx takes X keycodes, and wants releases too.
@@ -739,6 +723,10 @@ func (h *x11EventHandler) handleEvents() bool {
 			}
 		case C.ButtonPress, C.ButtonRelease:
 			bevt := (*C.XButtonEvent)(unsafe.Pointer(xev))
+			if _type == C.ButtonRelease && w.dnd.holding() {
+				w.forgiving(func() { w.dnd.release(uint32(bevt.time)) })
+				continue
+			}
 			if w.fromPen(bevt.time) {
 				continue
 			}
@@ -802,6 +790,10 @@ func (h *x11EventHandler) handleEvents() bool {
 			w.ProcessEvent(ev)
 		case C.MotionNotify:
 			mevt := (*C.XMotionEvent)(unsafe.Pointer(xev))
+			if w.dnd.holding() {
+				w.forgiving(func() { w.dnd.motion(int(mevt.x_root), int(mevt.y_root), uint32(mevt.time)) })
+				continue
+			}
 			if w.fromPen(mevt.time) {
 				continue
 			}
@@ -838,101 +830,28 @@ func (h *x11EventHandler) handleEvents() bool {
 			}
 			// redraw will be done by a later expose event
 		case C.SelectionNotify:
-			cevt := (*C.XSelectionEvent)(unsafe.Pointer(xev))
-			prop := w.atoms.clipboardContent
-			if cevt.property != prop {
-				break
+			sevt := (*C.XSelectionEvent)(unsafe.Pointer(xev))
+			var dropped bool
+			w.forgiving(func() {
+				dropped = w.dnd.selectionNotify(uint32(sevt.selection), uint32(sevt.property))
+			})
+			if !dropped {
+				w.selectionNotify(sevt)
 			}
-			if cevt.selection != w.atoms.clipboard {
-				break
-			}
-			data, typ, ok := w.readProperty(prop, false)
-			if !ok {
-				break
-			}
-			if typ == w.atoms.incr {
-				// A large paste arrives in parts: each time the property is
-				// deleted, the owner writes the next part, and an empty
-				// part ends it.
-				w.readingIncr = true
-				w.incoming = w.incoming[:0]
-				C.XDeleteProperty(w.x, w.xw, prop)
-				break
-			}
-			if typ != w.atoms.utf8string {
-				// Ignore non-utf-8 encoded strings.
-				break
-			}
-			w.deliverPaste(string(data))
 		case C.PropertyNotify:
-			pevt := (*C.XPropertyEvent)(unsafe.Pointer(xev))
-			if !w.readingIncr || pevt.window != w.xw || pevt.atom != w.atoms.clipboardContent || pevt.state != C.PropertyNewValue {
-				break
-			}
-			data, _, ok := w.readProperty(pevt.atom, true)
-			if !ok {
-				w.readingIncr = false
-				break
-			}
-			if len(data) == 0 {
-				w.readingIncr = false
-				str := string(w.incoming)
-				w.incoming = nil
-				w.deliverPaste(str)
-				break
-			}
-			w.incoming = append(w.incoming, data...)
+			w.propertyChanged((*C.XPropertyEvent)(unsafe.Pointer(xev)))
 		case C.SelectionRequest:
 			cevt := (*C.XSelectionRequestEvent)(unsafe.Pointer(xev))
-			if (cevt.selection != w.atoms.clipboard && cevt.selection != w.atoms.primary) || cevt.property == C.None {
-				// Unsupported clipboard or obsolete requestor.
-				break
-			}
-			notify := func(property C.Atom) {
-				var xev C.XEvent
-				ev := (*C.XSelectionEvent)(unsafe.Pointer(&xev))
-				*ev = C.XSelectionEvent{
-					_type:     C.SelectionNotify,
-					display:   cevt.display,
-					requestor: cevt.requestor,
-					selection: cevt.selection,
-					target:    cevt.target,
-					property:  property,
-					time:      cevt.time,
+			w.forgiving(func() {
+				if !w.dnd.selectionRequest(uint32(cevt.requestor), uint32(cevt.selection), uint32(cevt.target), uint32(cevt.property), uint32(cevt.time)) {
+					w.selectionRequest(cevt)
 				}
-				C.XSendEvent(w.x, cevt.requestor, 0, 0, &xev)
-			}
-			switch cevt.target {
-			case w.atoms.targets:
-				// The requestor wants the supported clipboard
-				// formats. First write the targets...
-				formats := [...]C.long{
-					C.long(w.atoms.targets),
-					C.long(w.atoms.utf8string),
-					C.long(w.atoms.plaintext),
-					// GTK clients need this.
-					C.long(w.atoms.gtk_text_buffer_contents),
-				}
-				C.XChangeProperty(w.x, cevt.requestor, cevt.property, w.atoms.atom,
-					32 /* bitwidth of formats */, C.PropModeReplace,
-					(*C.uchar)(unsafe.Pointer(&formats)), C.int(len(formats)),
-				)
-				// ...then notify the requestor.
-				notify(cevt.property)
-			case w.atoms.plaintext, w.atoms.utf8string, w.atoms.gtk_text_buffer_contents:
-				content := w.clipboard.content
-				ptr := (*C.uchar)(unsafe.Pointer(unsafe.SliceData(content)))
-				C.XChangeProperty(w.x, cevt.requestor, cevt.property, cevt.target,
-					8 /* bitwidth */, C.PropModeReplace,
-					ptr, C.int(len(content)),
-				)
-				notify(cevt.property)
-			default:
-				// Refuse the format, or the requestor waits for an answer.
-				notify(C.None)
-			}
+			})
 		case C.ClientMessage: // extensions
 			cevt := (*C.XClientMessageEvent)(unsafe.Pointer(xev))
+			if w.dndClientMessage(cevt) {
+				continue
+			}
 			switch *(*C.long)(unsafe.Pointer(&cevt.data)) {
 			case C.long(w.atoms.evDelWindow):
 				if w.closing != nil {
@@ -1060,6 +979,8 @@ func newX11Window(gioWin *callbacks, options []Option) error {
 	w.atoms.wmStateMaximizedHorz = w.atom("_NET_WM_STATE_MAXIMIZED_HORZ", false)
 	w.atoms.wmStateMaximizedVert = w.atom("_NET_WM_STATE_MAXIMIZED_VERT", false)
 
+	w.dnd.init(w, uint32(win), func(e FileDropEvent) { w.ProcessEvent(e) })
+
 	// extensions
 	C.XSetWMProtocols(dpy, win, &w.atoms.evDelWindow, 1)
 
@@ -1163,15 +1084,6 @@ func (w *x11Window) readProperty(prop C.Atom, del bool) ([]byte, C.Atom, bool) {
 		return nil, typ, false
 	}
 	return C.GoBytes(unsafe.Pointer(data), C.int(n)), typ, true
-}
-
-func (w *x11Window) deliverPaste(str string) {
-	w.ProcessEvent(transfer.DataEvent{
-		Type: "application/text",
-		Open: func() io.ReadCloser {
-			return io.NopCloser(strings.NewReader(str))
-		},
-	})
 }
 
 // imeCursorRect returns the caret in root window coordinates, for the

@@ -9,11 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"io"
 	"math"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -109,6 +109,8 @@ type wlDisplay struct {
 	repeat        repeatState
 	poller        poller
 	readClipClose chan struct{}
+	// pastes are the clipboard formats being read.
+	pastes map[string]bool
 }
 
 type wlSeat struct {
@@ -143,13 +145,21 @@ type wlSeat struct {
 	offers map[*C.struct_wl_data_offer][]string
 	// clipboard is the wl_data_offer for the clipboard.
 	clipboard *C.struct_wl_data_offer
-	// mimeType is the chosen mime type of clipboard.
+	// mimeType is the mime type of clipboard's text, or empty if it
+	// holds none.
 	mimeType string
 	// source represents the clipboard content of the most recent
 	// clipboard write, if any.
 	source *C.struct_wl_data_source
-	// content is the data belonging to source.
+	// dnd holds the drags of files, and pressSerial is that of the
+	// latest button press, which starting one needs.
+	dnd         wlDrag
+	pressSerial C.uint32_t
+	// content and formats are the data belonging to source: its text,
+	// if hasText, and the other formats by mime type.
 	content []byte
+	hasText bool
+	formats map[string][]byte
 }
 
 type repeatState struct {
@@ -229,6 +239,7 @@ type window struct {
 	inCompositor bool        // window is moving or being resized
 
 	clipReads chan transfer.DataEvent
+	fileDrops chan wlDrop
 
 	wakeups chan struct{}
 
@@ -261,7 +272,7 @@ var callbackMap sync.Map
 
 // clipboardMimeTypes is a list of supported clipboard mime types, in
 // order of preference.
-var clipboardMimeTypes = []string{"text/plain;charset=utf8", "UTF8_STRING", "text/plain", "TEXT", "STRING"}
+var clipboardMimeTypes = []string{"text/plain;charset=utf-8", "text/plain;charset=utf8", "UTF8_STRING", "text/plain", "TEXT", "STRING"}
 
 var (
 	newWaylandEGLContext    func(w *window) (context, error)
@@ -298,51 +309,6 @@ func newWLWindow(callbacks *callbacks, options []Option) error {
 	return nil
 }
 
-func (d *wlDisplay) writeClipboard(content []byte) error {
-	s := d.seat
-	if s == nil {
-		return nil
-	}
-	// Clear old offer.
-	if s.source != nil {
-		C.wl_data_source_destroy(s.source)
-		s.source = nil
-		s.content = nil
-	}
-	if d.dataDeviceManager == nil || s.dataDev == nil {
-		return nil
-	}
-	s.content = content
-	s.source = C.wl_data_device_manager_create_data_source(d.dataDeviceManager)
-	C.wl_data_source_add_listener(s.source, &C.gio_data_source_listener, unsafe.Pointer(s.seat))
-	for _, mime := range clipboardMimeTypes {
-		C.wl_data_source_offer(s.source, C.CString(mime))
-	}
-	C.wl_data_device_set_selection(s.dataDev, s.source, s.serial)
-	return nil
-}
-
-func (d *wlDisplay) readClipboard() (io.ReadCloser, error) {
-	s := d.seat
-	if s == nil {
-		return nil, nil
-	}
-	if s.clipboard == nil {
-		return nil, nil
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		return nil, err
-	}
-	// wl_data_offer_receive performs and implicit dup(2) of the write end
-	// of the pipe. Close our version.
-	defer w.Close()
-	cmimeType := C.CString(s.mimeType)
-	defer C.free(unsafe.Pointer(cmimeType))
-	C.wl_data_offer_receive(s.clipboard, cmimeType, C.int(w.Fd()))
-	return r, nil
-}
-
 func (d *wlDisplay) createNativeWindow(options []Option) (*window, error) {
 	if d.compositor == nil {
 		return nil, errors.New("wayland: no compositor available")
@@ -371,6 +337,7 @@ func (d *wlDisplay) createNativeWindow(options []Option) (*window, error) {
 		ppsp:      ppdp,
 		wakeups:   make(chan struct{}, 1),
 		clipReads: make(chan transfer.DataEvent, 1),
+		fileDrops: make(chan wlDrop, 1),
 	}
 	w.surf = C.wl_compositor_create_surface(d.compositor)
 	if w.surf == nil {
@@ -501,6 +468,11 @@ func (s *wlSeat) destroy() {
 	if s.source != nil {
 		C.wl_data_source_destroy(s.source)
 		s.source = nil
+	}
+	s.endDragSource()
+	if s.dnd.offer != nil {
+		destroyOffer(s.dnd.offer)
+		s.dnd.offer = nil
 	}
 	if s.im != nil {
 		C.zwp_text_input_v3_destroy(s.im)
@@ -967,35 +939,41 @@ func gio_onDataDeviceOffer(data unsafe.Pointer, dataDev *C.struct_wl_data_device
 func gio_onDataDeviceEnter(data unsafe.Pointer, dataDev *C.struct_wl_data_device, serial C.uint32_t, surf *C.struct_wl_surface, x, y C.wl_fixed_t, id *C.struct_wl_data_offer) {
 	s := callbackLoad(data).(*wlSeat)
 	s.serial = serial
+	s.dragEnter(serial, surf, x, y, id)
 	s.flushOffers()
 }
 
 //export gio_onDataDeviceLeave
 func gio_onDataDeviceLeave(data unsafe.Pointer, dataDev *C.struct_wl_data_device) {
+	callbackLoad(data).(*wlSeat).dragLeave()
 }
 
 //export gio_onDataDeviceMotion
 func gio_onDataDeviceMotion(data unsafe.Pointer, dataDev *C.struct_wl_data_device, t C.uint32_t, x, y C.wl_fixed_t) {
+	s := callbackLoad(data).(*wlSeat)
+	if s.dnd.offer == nil || !s.dnd.files {
+		return
+	}
+	s.dragAt(x, y)
+	s.dnd.win.ProcessEvent(FileDropEvent{Kind: FileDragMove, Position: s.dnd.pos})
 }
 
 //export gio_onDataDeviceDrop
 func gio_onDataDeviceDrop(data unsafe.Pointer, dataDev *C.struct_wl_data_device) {
+	callbackLoad(data).(*wlSeat).dragDrop()
 }
 
 //export gio_onDataDeviceSelection
 func gio_onDataDeviceSelection(data unsafe.Pointer, dataDev *C.struct_wl_data_device, id *C.struct_wl_data_offer) {
 	s := callbackLoad(data).(*wlSeat)
 	defer s.flushOffers()
-	s.clipboard = nil
-loop:
+	// The offer is nil when the selection is cleared.
+	s.clipboard = id
+	s.mimeType = ""
 	for _, want := range clipboardMimeTypes {
-		for _, got := range s.offers[id] {
-			if want != got {
-				continue
-			}
-			s.clipboard = id
-			s.mimeType = got
-			break loop
+		if slices.Contains(s.offers[id], want) {
+			s.mimeType = want
+			break
 		}
 	}
 }
@@ -1157,6 +1135,9 @@ func gio_onPointerButton(data unsafe.Pointer, p *C.struct_wl_pointer, serial, t,
 			}
 		}
 	}
+	if state == 1 {
+		s.pressSerial = serial
+	}
 	var kind pointer.Kind
 	switch state {
 	case 0:
@@ -1258,37 +1239,6 @@ func gio_onPointerAxisDiscrete(data unsafe.Pointer, p *C.struct_wl_pointer, axis
 			w.scroll.steps.Y += int(discrete)
 		}
 	}
-}
-
-func (w *window) ReadClipboard() {
-	if w.disp.readClipClose != nil {
-		return
-	}
-	w.disp.readClipClose = make(chan struct{})
-	r, err := w.disp.readClipboard()
-	if r == nil || err != nil {
-		return
-	}
-	// Don't let slow clipboard transfers block event loop.
-	go func() {
-		defer r.Close()
-		data, _ := io.ReadAll(r)
-		e := transfer.DataEvent{
-			Type: "application/text",
-			Open: func() io.ReadCloser {
-				return io.NopCloser(bytes.NewReader(data))
-			},
-		}
-		select {
-		case w.clipReads <- e:
-			w.disp.wakeup()
-		case <-w.disp.readClipClose:
-		}
-	}()
-}
-
-func (w *window) WriteClipboard(mime string, s []byte) {
-	w.disp.writeClipboard(s)
 }
 
 func (w *window) Configure(options []Option) {
@@ -1629,8 +1579,14 @@ func (w *window) dispatch() {
 	}
 	select {
 	case e := <-w.clipReads:
-		w.disp.readClipClose = nil
+		delete(w.disp.pastes, e.Type)
 		w.ProcessEvent(e)
+	case d := <-w.fileDrops:
+		w.finishDrop(d)
+	default:
+	}
+	// A select of its own: a wakeup must not put off a paste that is ready.
+	select {
 	case <-w.wakeups:
 		w.w.Invalidate()
 	default:
@@ -2002,18 +1958,26 @@ func gio_onDataSourceTarget(data unsafe.Pointer, source *C.struct_wl_data_source
 //export gio_onDataSourceSend
 func gio_onDataSourceSend(data unsafe.Pointer, source *C.struct_wl_data_source, mime *C.char, fd C.int32_t) {
 	s := callbackLoad(data).(*wlSeat)
-	content := s.content
+	content := s.dataFor(C.GoString(mime))
+	if source == s.dnd.source {
+		content = s.dnd.data
+	}
+	f := os.NewFile(uintptr(fd), "clipboard")
 	go func() {
-		defer syscall.Close(int(fd))
-		syscall.Write(int(fd), content)
+		// Write sends all of it, or fails when the reader goes away.
+		defer f.Close()
+		f.Write(content)
 	}()
 }
 
 //export gio_onDataSourceCancelled
 func gio_onDataSourceCancelled(data unsafe.Pointer, source *C.struct_wl_data_source) {
 	s := callbackLoad(data).(*wlSeat)
+	if s.dnd.source == source {
+		s.dnd.source, s.dnd.data = nil, nil
+	}
 	if s.source == source {
-		s.content = nil
+		s.content, s.hasText, s.formats = nil, false, nil
 		s.source = nil
 	}
 	C.wl_data_source_destroy(source)
@@ -2025,6 +1989,10 @@ func gio_onDataSourceDNDDropPerformed(data unsafe.Pointer, source *C.struct_wl_d
 
 //export gio_onDataSourceDNDFinished
 func gio_onDataSourceDNDFinished(data unsafe.Pointer, source *C.struct_wl_data_source) {
+	s := callbackLoad(data).(*wlSeat)
+	if s.dnd.source == source {
+		s.endDragSource()
+	}
 }
 
 //export gio_onDataSourceAction

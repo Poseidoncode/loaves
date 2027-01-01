@@ -859,25 +859,6 @@ func (w *window) SetAnimating(anim bool) {
 	}
 }
 
-func (w *window) ReadClipboard() {
-	if w.clipboard.IsUndefined() {
-		return
-	}
-	if w.clipboard.Get("readText").Truthy() {
-		w.clipboard.Call("readText").Call("then", w.clipboardCallback)
-	}
-}
-
-func (w *window) WriteClipboard(mime string, s []byte) {
-	if w.clipboard.IsUndefined() {
-		return
-	}
-	if w.clipboard.Get("writeText").IsUndefined() {
-		return
-	}
-	w.clipboard.Call("writeText", string(s))
-}
-
 func (w *window) Configure(options []Option) {
 	prev := w.config
 	cnf := w.config
