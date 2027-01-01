@@ -136,7 +136,9 @@ func (l *List) Layout(gtx Context, len int, w ListElement) Dimensions {
 	} else {
 		l.Position.Length = 0
 	}
-	return l.layout(gtx.Ops, macro)
+	dims := l.layout(gtx.Ops, macro)
+	l.updateRange(gtx)
+	return dims
 }
 
 func (l *List) scrollToEnd() bool {
@@ -149,35 +151,39 @@ func (l *List) Dragging() bool {
 }
 
 func (l *List) update(gtx Context) {
-	min, max := int(-inf), int(inf)
-	if l.Position.First == 0 {
-		// Use the size of the invisible part as scroll boundary.
-		min = -l.Position.Offset
-		if min > 0 {
-			min = 0
-		}
-	}
-	if l.Position.First+l.Position.Count == l.len {
-		max = -l.Position.OffsetLast
-		if max < 0 {
-			max = 0
-		}
-	}
-
-	xrange := pointer.ScrollRange{Min: min, Max: max}
-	yrange := pointer.ScrollRange{}
-
 	axis := gesture.Axis(l.Axis)
 	if l.ScrollAnyAxis {
 		axis = gesture.Both
-		yrange = xrange
-	} else if l.Axis == Vertical {
-		xrange, yrange = yrange, xrange
 	}
-	d := l.scroll.Update(gtx.Metric, gtx.Source, gtx.Now, axis, xrange, yrange)
+	// How far the list can scroll next is known once it is laid out; see
+	// updateRange.
+	d := l.scroll.Update(gtx.Metric, gtx.Source, gtx.Now, axis, pointer.ScrollRange{}, pointer.ScrollRange{})
 
 	l.scrollDelta = d
 	l.Position.Offset += d
+}
+
+// updateRange sets how far the next turn of a wheel can scroll the list
+// from where it is now. The rest of a turn goes to the scrollable area
+// around the list, if any.
+func (l *List) updateRange(gtx Context) {
+	r := pointer.ScrollRange{Min: -inf, Max: inf}
+	if l.Position.First == 0 {
+		// Use the size of the invisible part as scroll boundary.
+		r.Min = min(-l.Position.Offset, 0)
+	}
+	if l.Position.First+l.Position.Count == l.len {
+		r.Max = max(-l.Position.OffsetLast, 0)
+	}
+	f := pointer.Filter{Target: &l.scroll}
+	if l.ScrollAnyAxis || l.Axis == Horizontal {
+		f.ScrollX = r
+	}
+	if l.ScrollAnyAxis || l.Axis == Vertical {
+		f.ScrollY = r
+	}
+	// The filter has no kinds, so there is no event to receive.
+	gtx.Event(f)
 }
 
 // next advances to the next child.

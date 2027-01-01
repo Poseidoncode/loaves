@@ -184,6 +184,91 @@ func TestListPosition(t *testing.T) {
 	}
 }
 
+// A wheel turned back right after a turn away from either end moves the
+// list back: how far it can scroll counts from where it is now, not from
+// where it was before the last turn.
+func TestListWheelBack(t *testing.T) {
+	for _, axis := range []Axis{Horizontal, Vertical} {
+		t.Run(axis.String(), func(t *testing.T) {
+			l := List{Axis: axis}
+			wheel := wheelTest(func(gtx Context) {
+				l.Layout(gtx, 10, func(Context, int) Dimensions {
+					return Dimensions{Size: image.Pt(40, 40)}
+				})
+			})
+			for i, tc := range []struct{ turn, want int }{
+				{30, 30},
+				{-30, 0},
+				{1000, 300},
+				{-30, 270},
+				{30, 300},
+				{-1000, 0},
+				{50, 50},
+				{-80, 0},
+			} {
+				wheel(axis.Convert(image.Pt(tc.turn, 0)))
+				if got := l.Position.First*40 + l.Position.Offset; got != tc.want {
+					t.Fatalf("turn %d, by %d: the list is at %d, want %d", i, tc.turn, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// What is left of a turn when a list reaches its end goes to the list
+// around it, in the same turn.
+func TestNestedListWheel(t *testing.T) {
+	outer, inner := List{Axis: Vertical}, List{Axis: Vertical}
+	wheel := wheelTest(func(gtx Context) {
+		outer.Layout(gtx, 1, func(gtx Context, _ int) Dimensions {
+			gtx.Constraints = Exact(image.Pt(100, 100))
+			inner.Layout(gtx, 1, func(Context, int) Dimensions {
+				return Dimensions{Size: image.Pt(100, 150)}
+			})
+			return Dimensions{Size: image.Pt(100, 200)}
+		})
+	})
+	for i, tc := range []struct{ turn, inner, outer int }{
+		{20, 20, 0},
+		{60, 50, 30},
+		{-80, 0, 0},
+		{80, 50, 30},
+		{-50, 0, 30},
+		{-50, 0, 0},
+	} {
+		wheel(image.Pt(0, tc.turn))
+		if in, out := inner.Position.Offset, outer.Position.Offset; in != tc.inner || out != tc.outer {
+			t.Fatalf("turn %d, by %d: the lists are at %d and %d, want %d and %d", i, tc.turn, in, out, tc.inner, tc.outer)
+		}
+	}
+}
+
+// wheelTest lays out w in a view of 100 by 100 pixels, and returns a
+// function that turns the wheel over its middle and lays it out again.
+func wheelTest(w func(gtx Context)) func(turn image.Point) {
+	r := new(input.Router)
+	gtx := Context{
+		Ops:         new(op.Ops),
+		Constraints: Exact(image.Pt(100, 100)),
+		Source:      r.Source(),
+	}
+	frame := func() {
+		gtx.Ops.Reset()
+		w(gtx)
+		r.Frame(gtx.Ops)
+	}
+	frame()
+	return func(turn image.Point) {
+		r.Queue(pointer.Event{
+			Kind:     pointer.Scroll,
+			Source:   pointer.Mouse,
+			Position: f32.Pt(50, 50),
+			Scroll:   f32.Pt(float32(turn.X), float32(turn.Y)),
+		})
+		frame()
+	}
+}
+
 func TestListGap(t *testing.T) {
 	gtx := Context{
 		Ops: new(op.Ops),

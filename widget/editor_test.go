@@ -504,6 +504,70 @@ func TestEditorLigature(t *testing.T) {
 	assertCaret(t, e, 1, 1, len("ffl f"))
 }
 
+// A wheel turned back right after a turn away from either end of the text
+// moves the text back, also where the text begins at the right.
+func TestEditorWheelBack(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		singleLine bool
+		locale     system.Locale
+		fonts      []font.FontFace
+		text       string
+	}{
+		{"lines", false, english, gofont.Collection(), strings.Repeat("line\n", 50)},
+		{"field", true, english, gofont.Collection(), strings.Repeat("word ", 50)},
+		{"field, right to left", true, arabic, arabicCollection, strings.Repeat("الحب ", 50)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Editor{SingleLine: tc.singleLine}
+			e.SetText(tc.text)
+			r := new(input.Router)
+			gtx := layout.Context{
+				Ops:         new(op.Ops),
+				Constraints: layout.Exact(image.Pt(100, 100)),
+				Locale:      tc.locale,
+				Source:      r.Source(),
+			}
+			shaper := text.NewShaper(text.NoSystemFonts(), text.WithCollection(tc.fonts))
+			frame := func() {
+				gtx.Ops.Reset()
+				e.Layout(gtx, shaper, font.Font{}, unit.Sp(10), op.CallOp{}, op.CallOp{})
+				r.Frame(gtx.Ops)
+			}
+			frame()
+			// Only one of the axes scrolls.
+			b := e.text.ScrollBounds()
+			first, last := b.Min.X+b.Min.Y, b.Max.X+b.Max.Y
+			if last-first < 100 {
+				t.Fatalf("the text scrolls from %d to %d only", first, last)
+			}
+			for i, tc2 := range []struct{ turn, want int }{
+				{-1e5, first},
+				{30, first + 30},
+				{-30, first},
+				{1e5, last},
+				{-30, last - 30},
+				{30, last},
+			} {
+				turn := f32.Pt(0, float32(tc2.turn))
+				if tc.singleLine {
+					turn = f32.Pt(float32(tc2.turn), 0)
+				}
+				r.Queue(pointer.Event{
+					Kind:     pointer.Scroll,
+					Source:   pointer.Mouse,
+					Position: f32.Pt(5, 5),
+					Scroll:   turn,
+				})
+				frame()
+				if off := e.text.ScrollOff(); off.X+off.Y != tc2.want {
+					t.Fatalf("turn %d, by %d: the text is at %d, want %d", i, tc2.turn, off.X+off.Y, tc2.want)
+				}
+			}
+		})
+	}
+}
+
 func TestEditorDimensions(t *testing.T) {
 	e := new(Editor)
 	r := new(input.Router)

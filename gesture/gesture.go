@@ -262,6 +262,14 @@ func (s *Scroll) Stop() {
 }
 
 // Update state and report the scroll distance along axis.
+//
+// scrollx and scrolly limit the turns of a wheel in the next frame; what
+// is left of a turn goes to the scrollable area around this one. The
+// range must count from where the content is once the distance reported
+// has been applied. A caller that doesn't know it yet, because the
+// content isn't laid out, passes empty ranges, and registers the right
+// one after layout with a [pointer.Filter] that has only Target, ScrollX
+// and ScrollY. All ranges registered in a frame are united.
 func (s *Scroll) Update(cfg unit.Metric, q input.Source, t time.Time, axis Axis, scrollx, scrolly pointer.ScrollRange) int {
 	total := 0
 	f := pointer.Filter{

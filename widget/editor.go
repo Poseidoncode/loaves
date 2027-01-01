@@ -240,19 +240,9 @@ func (e *Editor) processPointer(gtx layout.Context) (EditorEvent, bool) {
 		axis = gesture.Vertical
 		smin, smax = sbounds.Min.Y, sbounds.Max.Y
 	}
-	var scrollX, scrollY pointer.ScrollRange
-	textDims := e.text.FullDimensions()
-	visibleDims := e.text.Dimensions()
-	if e.SingleLine {
-		scrollOffX := e.text.ScrollOff().X
-		scrollX.Min = min(-scrollOffX, 0)
-		scrollX.Max = max(0, textDims.Size.X-(scrollOffX+visibleDims.Size.X))
-	} else {
-		scrollOffY := e.text.ScrollOff().Y
-		scrollY.Min = -scrollOffY
-		scrollY.Max = max(0, textDims.Size.Y-(scrollOffY+visibleDims.Size.Y))
-	}
-	sdist := e.scroller.Update(gtx.Metric, gtx.Source, gtx.Now, axis, scrollX, scrollY)
+	// How far the text can scroll next is known once it has its place;
+	// see updateScrollRange.
+	sdist := e.scroller.Update(gtx.Metric, gtx.Source, gtx.Now, axis, pointer.ScrollRange{}, pointer.ScrollRange{})
 	var soff int
 	if e.SingleLine {
 		e.text.ScrollRel(sdist, 0)
@@ -718,6 +708,21 @@ func (e *Editor) Layout(gtx layout.Context, lt *text.Shaper, font font.Font, siz
 	return e.layout(gtx, textMaterial, selectMaterial)
 }
 
+// updateScrollRange sets how far the next turn of a wheel can scroll the
+// text from where it is now. The rest of a turn goes to the scrollable
+// area around the editor, if any.
+func (e *Editor) updateScrollRange(gtx layout.Context) {
+	b := e.text.ScrollBounds().Sub(e.text.ScrollOff())
+	f := pointer.Filter{Target: &e.scroller}
+	if e.SingleLine {
+		f.ScrollX = pointer.ScrollRange{Min: min(b.Min.X, 0), Max: max(b.Max.X, 0)}
+	} else {
+		f.ScrollY = pointer.ScrollRange{Min: min(b.Min.Y, 0), Max: max(b.Max.Y, 0)}
+	}
+	// The filter has no kinds, so there is no event to receive.
+	gtx.Event(f)
+}
+
 // updateSnippet queues a key.SnippetCmd if the snippet content or position
 // have changed. off and len are in runes.
 func (e *Editor) updateSnippet(gtx layout.Context, start, end int) {
@@ -769,6 +774,7 @@ func (e *Editor) layout(gtx layout.Context, textMaterial, selectMaterial op.Call
 		e.scrollCaret = false
 		e.text.ScrollToCaret()
 	}
+	e.updateScrollRange(gtx)
 	e.updateIMEState(gtx)
 	visibleDims := e.text.Dimensions()
 
