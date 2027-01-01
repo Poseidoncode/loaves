@@ -202,14 +202,21 @@ type quadsOp struct {
 	aux []byte
 }
 
+// opKey identifies a path drawn with a transform. It is the key of maps
+// that are searched several times for every path in every frame, so it
+// holds no floats and has no padding: Go then hashes and compares it as
+// one block of memory, where float fields are hashed one by one, each
+// checked for NaN and negative zero. The floats are kept as their bits;
+// keys that differ only in the sign of a zero, which build the same
+// vertices, are merely kept twice, and a NaN finds its own entry.
 type opKey struct {
-	outline        bool
-	strokeWidth    float32
-	sx, hx, sy, hy float32
-	// ox and oy are the fractional part of the translation, which is
-	// built into the vertices of a path along with the rest of the
-	// transform.
-	ox, oy float32
+	// strokeWidth, sx, hx, sy, hy, ox and oy are the bits of float32s. ox
+	// and oy are the fractional part of the translation, which is built
+	// into the vertices of a path along with the rest of the transform.
+	strokeWidth, sx, hx, sy, hy, ox, oy uint32
+	// outline is 1 for the outline of a path, and 0 for its fill. It is
+	// not a bool, so that the key has no padding.
+	outline uint32
 	// size is the size of the image for the clip path of a transformed
 	// paint operation. The operation doesn't determine it, because the
 	// same operation may be replayed with different images.
@@ -1179,12 +1186,12 @@ func (d *drawOps) save(id int, state f32.Affine2D) {
 
 func (k opKey) SetTransform(t f32.Affine2D) opKey {
 	sx, hx, ox, hy, sy, oy := t.Elems()
-	k.sx = sx
-	k.hx = hx
-	k.hy = hy
-	k.sy = sy
-	k.ox = ox
-	k.oy = oy
+	k.sx = math.Float32bits(sx)
+	k.hx = math.Float32bits(hx)
+	k.hy = math.Float32bits(hy)
+	k.sy = math.Float32bits(sy)
+	k.ox = math.Float32bits(ox)
+	k.oy = math.Float32bits(oy)
 	return k
 }
 
@@ -1249,7 +1256,7 @@ loop:
 			d.opacityStack = d.opacityStack[:n-1]
 
 		case ops.TypeStroke:
-			quads.key.strokeWidth = decodeStrokeOp(encOp.Data)
+			quads.key.strokeWidth = math.Float32bits(decodeStrokeOp(encOp.Data))
 
 		case ops.TypePath:
 			encOp, ok = r.Decode()
@@ -1263,7 +1270,10 @@ loop:
 			var op ops.ClipOp
 			op.Decode(encOp.Data)
 			var contentHash uint64
-			quads.key.outline = op.Outline
+			quads.key.outline = 0
+			if op.Outline {
+				quads.key.outline = 1
+			}
 			if !finite(state.t) {
 				// Clip everything. Don't use the path cache, because a key with
 				// NaN is never found again.
@@ -1290,7 +1300,7 @@ loop:
 					var pathData []byte
 					var kept bool
 					pathData, bounds, contentHash, kept = d.buildVertsMemo(
-						quads.aux, trans, quads.key.outline, quads.key.strokeWidth,
+						quads.aux, trans, quads.key.outline != 0, math.Float32frombits(quads.key.strokeWidth),
 					)
 					quads.aux = pathData
 					// add it to the cache, without GPU data, so the transform can be

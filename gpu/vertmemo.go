@@ -3,6 +3,8 @@
 package gpu
 
 import (
+	"math"
+
 	"github.com/Poseidoncode/loaves/internal/env"
 	"github.com/Poseidoncode/loaves/internal/f32"
 )
@@ -36,12 +38,28 @@ type vertMemo struct {
 	size int
 }
 
+// vertKey holds no floats and has no padding, for the reason opKey
+// doesn't: Go hashes and compares it as one block of memory. tr and
+// strokeWidth are the bits of float32s.
 type vertKey struct {
 	commands    uint64
 	n           int
-	tr          f32.Affine2D
-	outline     bool
-	strokeWidth float32
+	tr          [6]uint32
+	strokeWidth uint32
+	// outline is 1 for an outline and 0 for a fill, and not a bool, so
+	// that the key has no padding.
+	outline uint32
+}
+
+func newVertKey(pathData []byte, tr f32.Affine2D, outline bool, strokeWidth float32) vertKey {
+	k := vertKey{commands: hashBytes(pathData), n: len(pathData), strokeWidth: math.Float32bits(strokeWidth)}
+	sx, hx, ox, hy, sy, oy := tr.Elems()
+	k.tr = [6]uint32{math.Float32bits(sx), math.Float32bits(hx), math.Float32bits(ox),
+		math.Float32bits(hy), math.Float32bits(sy), math.Float32bits(oy)}
+	if outline {
+		k.outline = 1
+	}
+	return k
 }
 
 // hash returns the print of the vertices built for k. The same key
@@ -49,11 +67,11 @@ type vertKey struct {
 // than the vertices they make, so it is cheaper than hashing those.
 func (k vertKey) hash() uint64 {
 	h := mix(k.commands, uint64(k.n))
-	sx, hx, ox, hy, sy, oy := k.tr.Elems()
-	for _, v := range [...]float32{sx, hx, ox, hy, sy, oy, k.strokeWidth} {
-		h = mixF(h, v)
+	for _, v := range k.tr {
+		h = mix(h, uint64(v))
 	}
-	if k.outline {
+	h = mix(h, uint64(k.strokeWidth))
+	if k.outline != 0 {
 		h = mix(h, 1)
 	}
 	return h
@@ -71,7 +89,7 @@ type vertEntry struct {
 // vertices, made from what built them, and whether they are kept past
 // this frame.
 func (d *drawOps) buildVertsMemo(pathData []byte, tr f32.Affine2D, outline bool, strWidth float32) ([]byte, f32.Rectangle, uint64, bool) {
-	k := vertKey{commands: hashBytes(pathData), n: len(pathData), tr: tr, outline: outline, strokeWidth: strWidth}
+	k := newVertKey(pathData, tr, outline, strWidth)
 	if !memoVerts {
 		verts, bounds := d.buildVerts(pathData, tr, outline, strWidth)
 		return verts, bounds, k.hash(), false
