@@ -25,6 +25,8 @@ import (
 	giofont "github.com/Poseidoncode/loaves/font"
 	"github.com/Poseidoncode/loaves/font/opentype"
 	"github.com/Poseidoncode/loaves/internal/debug"
+	"github.com/Poseidoncode/loaves/internal/ops"
+	"github.com/Poseidoncode/loaves/internal/scene"
 	"github.com/Poseidoncode/loaves/io/system"
 	"github.com/Poseidoncode/loaves/op"
 	"github.com/Poseidoncode/loaves/op/clip"
@@ -577,6 +579,22 @@ func alignWidth(minWidth int, lines []line) int {
 func (s *shaperImpl) Shape(pathOps *op.Ops, gs []Glyph) clip.PathSpec {
 	var lastPos f32.Point
 	var x fixed.Int26_6
+	// A segment makes at most one command of the path, and a glyph can
+	// add a gap. Room for all of them at once saves growing the buffer
+	// again and again, and leaves little unused in the cache.
+	commands := 0
+	for _, g := range gs {
+		_, faceIdx, gid := splitGlyphID(g.ID)
+		if faceIdx >= len(s.faces) || s.faces[faceIdx] == nil {
+			continue
+		}
+		if outline, ok := s.outline(faceIdx, s.faces[faceIdx], gid); ok {
+			commands += len(outline.Segments) + 1
+		}
+	}
+	// The 64 bytes are for the operations around the commands.
+	ops.Grow(&pathOps.Internal, commands*(scene.CommandSize+4)+64)
+
 	var builder clip.Path
 	builder.Begin(pathOps)
 	for i, g := range gs {

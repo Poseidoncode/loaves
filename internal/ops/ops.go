@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"image"
 	"math"
+	"slices"
 
 	"github.com/Poseidoncode/loaves/f32"
 	"github.com/Poseidoncode/loaves/internal/byteslice"
@@ -291,6 +292,12 @@ func EndMulti(o *Ops) {
 		panic("cannot end non multi ops")
 	}
 	o.multipOp = false
+}
+
+// Grow makes room for another n bytes of operations, for a caller that
+// knows how much it is about to write.
+func Grow(o *Ops, n int) {
+	o.data = slices.Grow(o.data, n)
 }
 
 func WriteMulti(o *Ops, n int) []byte {
