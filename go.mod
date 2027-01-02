@@ -5,7 +5,7 @@ go 1.25.0
 require (
 	eliasnaur.com/font v0.0.0-20230308162249-dd43949cb42d
 	gioui.org/shader v1.0.9
-	github.com/Poseidoncode/typesetting v0.3.6
+	github.com/Poseidoncode/typesetting v0.3.9
 	golang.org/x/exp v0.0.0-20250408133849-7e4ce0ab07d0
 	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0
 	golang.org/x/image v0.43.0
